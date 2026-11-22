@@ -9,6 +9,7 @@
 #include "workspace_path.h"
 #include <thread>
 #include "app_window_title.h"
+#include "app_list_selection.h"
 // app_navigation.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
 #include "window_factory.h"
@@ -1836,6 +1837,8 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
                 } else tab->explorer_handoff.reset();
             } else CompleteExplorerNavigation(*tab, res.generation, !res.cancelled && res.snapshot != nullptr);
             if (tab->explorer_handoff) ExplorerTakeoverProbeNavigation(s, tab, "listing-record-after", again ? 1u : 0u);
+            // Last: the selection restore above may have moved the revision.
+            RebaseMarqueeAfterListing(s, tab, res.generation);
     });
     if (!any) return false;
     if (res.snapshot && !res.cancelled && !res.error)

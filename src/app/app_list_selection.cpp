@@ -297,6 +297,22 @@ void BeginListBand(AppState& s, app::Tab* tab, POINT point, int row, bool ctrl, 
     gesture.revision_tracked = true;
 }
 
+void MarqueeAwaitListing(AppState& s, const app::Tab* tab) {
+    if (tab && (s.listSelection.PendingBand() || s.listSelection.BandActive()))
+        s.listSelection.listing_generation = tab->pending_generation;
+}
+
+void RebaseMarqueeAfterListing(AppState& s, const app::Tab* tab, uint64_t generation) {
+    auto& gesture = s.listSelection;
+    if (!tab || generation == 0 || gesture.listing_generation != generation ||
+        !(gesture.PendingBand() || gesture.BandActive()) || gesture.context.tab != tab) {
+        return;
+    }
+    gesture.listing_generation = 0;
+    gesture.context = {s.pane, tab, tab->snapshot.get(), tab->TreeEntries(), tab->view_generation};
+    gesture.revision = tab->selection_revision;
+}
+
 void BeginListFilePress(AppState& s, int row, bool ctrl, bool shift, POINT point) {
     CancelListSelection(s);
     HandleListRowClick(s, row, ctrl, shift);

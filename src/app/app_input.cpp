@@ -3012,6 +3012,19 @@ LRESULT HandleLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARA
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        if (ActivateStripChildOnBlank(*s, hit)) {
+            // The open folder's column is now the list: the press starts a marquee in it.
+            app::Tab* tab = ActiveTab(*s);
+            BeginListBand(*s, tab, POINT{mx, my}, -1,
+                          (GetKeyState(VK_CONTROL) & 0x8000) != 0, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+            MarqueeAwaitListing(*s, tab);  // the folder is still being listed: that must not end the band
+            s->blankClickPane = s->pane;
+            s->blankClickTab = nullptr;
+            s->blankClickGeneration = tab ? tab->view_generation : 0;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (HandleColumnStripMouseDown(*s, vm, hit, mx)) {
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;

@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <d2d1.h>
+#include <cstdint>
 
 namespace pulse {
 struct AppState;
@@ -12,6 +13,10 @@ bool CancelMarquee(AppState& s);
 bool FilePressOwnerMatches(AppState& s, const app::Tab* tab);
 bool MarqueeOwnerMatches(const AppState& s, const app::Tab* tab);
 void BeginListBand(AppState& s, app::Tab* tab, POINT point, int row, bool ctrl, bool shift);
+// A band began while `tab`'s listing (`generation`) was still loading: when that
+// listing lands the band keeps going on the new rows instead of being cancelled.
+void MarqueeAwaitListing(AppState& s, const app::Tab* tab);
+void RebaseMarqueeAfterListing(AppState& s, const app::Tab* tab, uint64_t generation);
 void BeginListFilePress(AppState& s, int row, bool ctrl, bool shift, POINT point);
 int FinishListBand(AppState& s, POINT point);
 void ApplyMarqueeSelection(AppState& s);

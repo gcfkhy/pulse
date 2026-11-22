@@ -13,6 +13,7 @@
 // column opens to the right of the list. Run both.
 #include "app_input.h"
 #include "app_column_view.h"
+#include "app_list_selection.h"
 #include "../common/localization.h"
 #include "../ui/column_strip_layout.h"
 #include "../ui/ui_renderer.h"
@@ -396,6 +397,44 @@ int Probe::Run() {
             Tab()->ClearSelection();
             Pump(400);
             Check(HasChildColumn(Geo()), "clearing the selection keeps that column");
+        }
+    }
+
+    // A press on blank space of the open folder's column makes that folder the list and
+    // starts a marquee there at once: no click on one of its rows first.
+    {
+        g = Geo();
+        const bool has_child = HasChildColumn(g);
+        Check(has_child, "an open folder's column is there for the blank press");
+        if (has_child) {
+            const std::wstring child = fs::NormalizePath(Tab()->column_strip.child.path);
+            const D2D1_RECT_F column = g.layout.columns.back().rect;
+            const POINT blank{static_cast<LONG>((column.left + column.right) * 0.5f),
+                              static_cast<LONG>(column.bottom - 40.0f * unit)};
+            const auto bounds = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+                                            static_cast<float>(s.compositor.Height()));
+            const auto hit = s.renderer.HitTest(g.vm, bounds, static_cast<float>(blank.x), static_cast<float>(blank.y));
+            Check(hit.region == ui::HitTestResult::ColumnStripBlank && hit.sub_index == ui::kColumnStripChildId,
+                  "the point below the rows is blank space of the open folder's column");
+            Hover(blank);
+            HandleLButtonDown(&s, s.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(blank.x, blank.y));
+            Check(fs::NormalizePath(Tab()->current_path) == child, "the press makes the open folder the list");
+            Check(s.listSelection.PendingBand() || s.listSelection.BandActive(), "the press arms a marquee");
+            // The folder's own listing lands while the button is still down: it must not end the band.
+            Pump(300);
+            Check(s.listSelection.PendingBand() && MarqueeOwnerMatches(s, Tab()),
+                  "the folder's listing arriving keeps the armed marquee");
+            // Drag up over the first rows of the list the column became.
+            g = Geo();
+            const POINT over_rows{static_cast<LONG>((g.layout.body.left + g.layout.body.right) * 0.5f),
+                                  static_cast<LONG>(g.layout.body.top + 56.0f * unit)};
+            HandleMouseMove(&s, s.hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(over_rows.x, over_rows.y));
+            Check(s.listSelection.BandActive(), "dragging from the blank press runs the marquee");
+            HandleLButtonUp(&s, s.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(over_rows.x, over_rows.y));
+            Check(!s.listSelection.BandActive() && !s.listSelection.PendingBand() &&
+                      fs::NormalizePath(Tab()->current_path) == child && Tab()->SelectedCount() >= 1,
+                  "the marquee selected rows in the new list");
+            Shot(L"11_blank_marquee");
         }
     }
     return failures ? 1 : 0;

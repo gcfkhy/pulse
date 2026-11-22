@@ -54,6 +54,7 @@ public:
         origin_x = origin_y = 0;
         context = {};
         revision = 0;
+        listing_generation = 0;
         scroll_last = {};
     }
     void Cancel() {
@@ -79,6 +80,9 @@ public:
     std::vector<int> hits;
     MarqueeContext context;
     uint64_t revision = 0;
+    // A band started right after a navigation whose listing is still on its way: that
+    // listing (this generation) lands without ending the band.
+    uint64_t listing_generation = 0;
     std::shared_ptr<const void> file_snapshot;
     int file_index = -1;
     std::wstring file_path, file_key;

@@ -419,6 +419,20 @@ bool HandleColumnStripMouseDown(AppState& s, const ui::WindowViewModel& vm,
     }
 }
 
+bool ActivateStripChildOnBlank(AppState& s, const ui::HitTestResult& hit) {
+    if (hit.region != ui::HitTestResult::ColumnStripBlank ||
+        hit.sub_index != ui::kColumnStripChildId) {
+        return false;
+    }
+    app::Tab* tab = TabAtSlot(s, hit.pane_index);
+    const app::ColumnStripColumn* col = tab ? StripColumn(*tab, hit.sub_index) : nullptr;
+    if (!col || col->path.empty() || SamePath(col->path, tab->current_path)) return false;
+    const std::wstring folder = col->path; // col is invalidated by navigation
+    NavigateTo(s, folder);
+    s.stripClickTick = GetTickCount64();
+    return true;
+}
+
 bool SelectColumnStripRow(AppState& s, const ui::HitTestResult& hit) {
     if (hit.region != ui::HitTestResult::ColumnStripRow) return false;
     app::Tab* tab = TabAtSlot(s, hit.pane_index);

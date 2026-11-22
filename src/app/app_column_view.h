@@ -18,6 +18,11 @@ void NoteColumnStripResult(AppState& s, const app::WorkResult& res);
 // Returns true when consumed.
 bool HandleColumnStripMouseDown(AppState& s, const ui::WindowViewModel& vm,
                                 const ui::HitTestResult& hit, int x);
+// A press on blank space of the open folder's column (the one to the right of the
+// list): that folder becomes the list, so the press can start a marquee in it at
+// once instead of first needing a click on one of its rows. False when `hit` is
+// not that blank space or the folder cannot be entered.
+bool ActivateStripChildOnBlank(AppState& s, const ui::HitTestResult& hit);
 bool UpdateColumnStripResize(AppState& s, int x);
 // Double-click on a divider restores that column's default width.
 void ResetColumnStripWidth(AppState& s, const ui::HitTestResult& hit);
