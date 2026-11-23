@@ -6051,6 +6051,8 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.tray_controller.SetVisible(WantsTrayIcon(s, s.hidden_to_tray));
     if (app::HasEffect(effects, app::SettingsEffect::GlobalSearch))
         ApplyGlobalSearchSettings(s);
+    if (app::HasEffect(effects, app::SettingsEffect::PickerPlaces))
+        PublishPickerPlaces(s, true);
     if (app::HasEffect(effects, app::SettingsEffect::StatusBarPerformance))
         s.showFps = s.forceStatusPerformance || s.appPrefs.show_status_performance;
     if (app::HasEffect(effects, app::SettingsEffect::Language)) {

@@ -106,7 +106,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             MakeBrush(dc,theme.fill_hover,brFillHover_);
             FillRoundedRect(dc,brFillHover_.get(),r.left+2*scale_,r.top+2*scale_,r.right-r.left-4*scale_,r.bottom-r.top-4*scale_,6*scale_);
         }
-        if(hit==41 || hit==42) {
+        if(hit==41 || hit==42 || hit==82) {
             const float width=(std::max)(40*scale_,r.right-r.left-126*scale_);
             const float title_h=painter_.MeasureWrappedBodyHeight(l10n::Get(title),width);
             painter_.DrawGlyph(icon,D2D1::RectF(r.left+18*scale_,r.top+19*scale_,r.left+36*scale_,r.top+37*scale_),theme.text_secondary);
@@ -660,6 +660,46 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const bool dim_auto=dim_begin(!vm.settings_dialog_jump_bar);
             toggle(lay.dialog_jump_auto_row,I::DialogJumpAuto,I::DialogJumpAutoDesc,L"\xE72A",vm.settings_dialog_jump_auto,42);
             dim_end(dim_auto);
+            divider(lay.picker_recent_row);
+            toggle(lay.picker_recent_row,I::PickerShowRecent,I::PickerShowRecentDesc,L"\xE81C",vm.settings_picker_show_recent,82);
+            {
+                const bool dim_recent=dim_begin(!vm.settings_picker_show_recent);
+                const auto header=lay.picker_recent_exclude_header;
+                if(header.bottom>header.top) {
+                    const float text_right=lay.picker_recent_exclude_add.top>header.top+40*scale_
+                        ? header.right-16*scale_ : lay.picker_recent_exclude_add.left-12*scale_;
+                    const float text_w=(std::max)(40*scale_,text_right-header.left-16*scale_);
+                    painter_.DrawWrappedBody(l10n::Get(I::PickerRecentExclude),
+                        D2D1::Point2F(header.left+16*scale_,header.top+10*scale_),text_w,theme.text);
+                    const float exclude_title_h=painter_.MeasureWrappedBodyHeight(l10n::Get(I::PickerRecentExclude),text_w);
+                    painter_.DrawWrappedCaption(l10n::Get(I::PickerRecentExcludeDesc),
+                        D2D1::Point2F(header.left+16*scale_,header.top+14*scale_+exclude_title_h),text_w,theme.text_secondary);
+                }
+                button(lay.picker_recent_exclude_add,l10n::Get(I::PickerRecentExcludeAdd),
+                    H::SettingsPickerRecentExcludeAction,0,true);
+                if(vm.settings_picker_recent_excludes.empty() &&
+                    lay.picker_recent_exclude_empty.bottom>lay.picker_recent_exclude_empty.top) {
+                    painter_.DrawText(l10n::Get(I::PickerRecentExcludeEmpty),lay.picker_recent_exclude_empty,
+                        compositor_->SmallFormat(),theme.text_secondary,fluent::HorizontalAlignment::Center);
+                }
+                for(size_t i=0;i<vm.settings_picker_recent_excludes.size() &&
+                               i<lay.picker_recent_exclude_rows.size() &&
+                               i<lay.picker_recent_exclude_remove.size();++i) {
+                    const auto& row=lay.picker_recent_exclude_rows[i];
+                    const auto& remove_rc=lay.picker_recent_exclude_remove[i];
+                    if(IsHovered(vm,H::SettingsPickerRecentExcludeRemove,static_cast<int>(i))) {
+                        MakeBrush(dc,theme.fill_hover,brFillHover_);
+                        FillRoundedRect(dc,brFillHover_.get(),row.left,row.top,
+                            row.right-row.left,row.bottom-row.top,6*scale_);
+                    }
+                    painter_.DrawText(vm.settings_picker_recent_excludes[i],
+                        D2D1::RectF(row.left+16*scale_,row.top+17*scale_,
+                            (std::max)(row.left+56*scale_,remove_rc.left-8*scale_),row.top+39*scale_),
+                        compositor_->SmallFormat(),theme.text);
+                    button(remove_rc,l10n::Get(I::Remove),H::SettingsPickerRecentExcludeRemove,static_cast<int>(i));
+                }
+                dim_end(dim_recent);
+            }
 
         }
         toggle(lay.startup_row[0],I::SettingsLaunch,I::SettingsLaunchDesc,L"\xEC57",vm.settings_launch_on_startup,1);

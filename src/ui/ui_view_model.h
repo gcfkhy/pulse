@@ -1055,6 +1055,8 @@ struct WindowViewModel {
     int settings_global_search_double_ctrl_ms = 300;
     bool settings_dialog_jump_bar = true;
     bool settings_dialog_jump_auto = false;
+    bool settings_picker_show_recent = true;
+    std::vector<std::wstring> settings_picker_recent_excludes;
     bool settings_jump_history = true;
     bool settings_jump_history_empty = true;
     bool settings_global_search_apps = true;
@@ -1484,6 +1486,8 @@ struct HitTestResult {
         SettingsIndexAction,
         SettingsIndexExcludeAction,
         SettingsIndexExcludeRemove,
+        SettingsPickerRecentExcludeAction,
+        SettingsPickerRecentExcludeRemove,
         SettingsNetworkAction,
         SettingsNetworkRemove,
         SettingsDiagnosticsAction,

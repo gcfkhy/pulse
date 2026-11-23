@@ -3,6 +3,7 @@
 // app_prefs.cpp — Persist general settings; sync 开机自启 with the Run key.
 #include "app_prefs.h"
 #include "blank_pane_click.h"
+#include "picker_recent_excludes.h"
 #include "startup_launch.h"
 #include "default_file_manager.h"
 #include "shell_integration_registry.h"
@@ -121,6 +122,7 @@ void AppPrefs::ResetToDefaults() {
     global_search_double_ctrl_ms = 300;
     dialog_jump_bar = true;
     dialog_jump_auto = false;
+    picker_show_recent = true;
     jump_history = true;
     global_search_apps = true;
     show_hidden_files = false;
@@ -171,6 +173,7 @@ void AppPrefs::ResetToDefaults() {
     recent_tags.clear();
     extension_publish_trusted.clear();
     picker_folders.clear();
+    picker_recent_excludes.clear();
     shortcuts.clear();
     duplicate_scan_scope = 0;
     duplicate_scan_folder.clear();
@@ -333,6 +336,8 @@ std::wstring AppPrefs::ToJson() const {
     out += dialog_jump_bar ? L"true" : L"false";
     out += L",\n  \"dialog_jump_auto\":";
     out += dialog_jump_auto ? L"true" : L"false";
+    out += L",\n  \"picker_show_recent\":";
+    out += picker_show_recent ? L"true" : L"false";
     out += L",\n  \"jump_history\":";
     out += jump_history ? L"true" : L"false";
     out += L",\n  \"global_search_apps\":";
@@ -497,6 +502,13 @@ std::wstring AppPrefs::ToJson() const {
         if (i > 0) out += L",";
         out += L"\"" + escaped + L"\"";
     }
+    out += L"],\n  \"picker_recent_excludes\":[";
+    for (size_t i = 0; i < picker_recent_excludes.size(); ++i) {
+        std::wstring escaped;
+        pulse::json::Escape(picker_recent_excludes[i], escaped);
+        if (i > 0) out += L",";
+        out += L"\"" + escaped + L"\"";
+    }
     out += L"],\n  \"shortcuts\":[";
     for (size_t i = 0; i < shortcuts.size(); ++i) {
         std::wstring escaped_line;
@@ -638,6 +650,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     global_search_double_ctrl = pulse::json::ExtractBool(json, L"global_search_double_ctrl", true);
     dialog_jump_bar = pulse::json::ExtractBool(json, L"dialog_jump_bar", true);
     dialog_jump_auto = pulse::json::ExtractBool(json, L"dialog_jump_auto", false);
+    picker_show_recent = pulse::json::ExtractBool(json, L"picker_show_recent", true);
     jump_history = pulse::json::ExtractBool(json, L"jump_history", true);
     global_search_apps = pulse::json::ExtractBool(json, L"global_search_apps", true);
     {
@@ -783,6 +796,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
         return bar == 0 || bar == std::wstring::npos || bar + 1 == line.size();
     });
     if (picker_folders.size() > kPickerFolderLimit) picker_folders.resize(kPickerFolderLimit);
+    picker_recent_excludes = NormalizePickerRecentExcludes(
+        pulse::json::ExtractStringArray(json, L"picker_recent_excludes"));
     duplicate_scan_scope = pulse::json::ExtractInt(json, L"duplicate_scan_scope", 0);
     if (duplicate_scan_scope < 0 || duplicate_scan_scope > 2) duplicate_scan_scope = 0;
     duplicate_scan_folder = pulse::json::ExtractString(json, L"duplicate_scan_folder");

@@ -86,7 +86,8 @@ struct FolderPickerSpec {
     bool list_zebra_rows = true;
     bool list_size_bar = false;
     bool thumbnail_badges = true;
-    int blank_click_action = 0;          // AppPrefs: off, back (parent fallback), or up.
+    bool show_recent_places = true;       // AppPrefs::picker_show_recent: sidebar "Recent" group
+    int blank_click_action = 0;         // AppPrefs: off, back (parent fallback), or up.
     int preview_trigger = 0;
     int hover_preview_delay_ms = 500;
     int hover_card_size = 1;

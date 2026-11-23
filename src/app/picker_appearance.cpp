@@ -79,6 +79,7 @@ PickerAppearanceSnapshot PickerAppearanceFromPrefs(const AppPrefs& prefs) {
     value.zebra_rows = prefs.list_zebra_rows;
     value.size_bar = prefs.list_size_bar;
     value.thumbnail_badges = prefs.list_thumbnail_badges;
+    value.show_recent_places = prefs.picker_show_recent;
     value.details_columns = prefs.details_columns;
     value.blank_click_action = prefs.blank_click_action;
     value.preview_trigger = prefs.preview_trigger;
@@ -102,6 +103,7 @@ bool ParsePickerAppearanceJson(const std::wstring& json, PickerAppearanceSnapsho
     value.zebra_rows = pulse::json::ExtractBool(json, L"list_zebra_rows", true);
     value.size_bar = pulse::json::ExtractBool(json, L"list_size_bar", false);
     value.thumbnail_badges = pulse::json::ExtractBool(json, L"list_thumbnail_badges", true);
+    value.show_recent_places = pulse::json::ExtractBool(json, L"picker_show_recent", true);
     value.details_columns = static_cast<uint32_t>(Integer(json, L"details_columns", static_cast<int>(ui::kDetailsColumnsDefault)));
     value.blank_click_action = Integer(json, L"blank_click_action",
         pulse::json::ExtractBool(json, L"blank_click_go_back", false) ? kBlankClickBack : kBlankClickOff);
@@ -167,6 +169,7 @@ void ApplyPickerAppearanceToSpec(const PickerAppearanceSnapshot& snapshot, ui::F
     spec.list_zebra_rows = snapshot.zebra_rows;
     spec.list_size_bar = snapshot.size_bar;
     spec.thumbnail_badges = snapshot.thumbnail_badges;
+    spec.show_recent_places = snapshot.show_recent_places;
     spec.blank_click_action = NormalizeBlankClickAction(snapshot.blank_click_action);
     spec.preview_trigger = snapshot.preview_trigger;
     spec.hover_preview_delay_ms = snapshot.hover_preview_delay_ms;

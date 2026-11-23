@@ -41,6 +41,8 @@ enum class SettingsEffect : uint32_t {
     UiFontSize = 1u << 13,
     MenuMaterial = 1u << 14,
     SearchSwitch = 1u << 15,
+    // Dialog sidebar "Recent" exclusions: republish the picker-places snapshot.
+    PickerPlaces = 1u << 16,
 };
 
 constexpr SettingsEffect operator|(SettingsEffect left, SettingsEffect right) noexcept {
@@ -341,6 +343,10 @@ public:
     void ToggleVolume(int index);
     void AddExclude();
     void RemoveExclude(int index);
+    // Dialog sidebar "Recent": edit AppPrefs::picker_recent_excludes directly;
+    // independent of the index service.
+    void AddPickerRecentExclude();
+    void RemovePickerRecentExclude(int index);
     // 1 toggles the system folder switch, 2 expands its group list, and
     // 10 + i toggles index::kSystemExclusionGroups[i].
     void SystemExclusionAction(int action);

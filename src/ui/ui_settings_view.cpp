@@ -1517,6 +1517,8 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::GlobalSearchApps: target=l.global_search_apps_row;break;
     case I::DialogJumpBar: target=l.dialog_jump_row;break;
     case I::DialogJumpAuto: target=l.dialog_jump_auto_row;break;
+    case I::PickerShowRecent: target=l.picker_recent_row;break;
+    case I::PickerRecentExclude: target=l.picker_recent_exclude_header;break;
     case I::SearchPinyin: target=l.search_pinyin_row;break;
     case I::JumpHistory: target=l.jump_history_row;break;
     case I::ContentIndexManage: target=l.content_header;break;

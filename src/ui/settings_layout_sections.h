@@ -457,6 +457,31 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         };
         l.dialog_jump_row=jump_row(I::DialogJumpBar,I::DialogJumpBarDesc);
         l.dialog_jump_auto_row=jump_row(I::DialogJumpAuto,I::DialogJumpAutoDesc);
+        l.picker_recent_row=jump_row(I::PickerShowRecent,I::PickerShowRecentDesc);
+        {
+            const float add_w=(std::min)(button_w(I::PickerRecentExcludeAdd,150),right-left-40*scale);
+            const float header_text_w=right-left-child_inset-(narrow?80*scale:100*scale+add_w);
+            const float header_h=50+wrap_height(l10n::Get(I::PickerRecentExcludeDesc),header_text_w);
+            l.picker_recent_exclude_header=row(header_h+(narrow?44.0f:0.0f),true);
+            const auto hr=l.picker_recent_exclude_header;
+            const float bx=narrow?hr.left+16*scale:right-20*scale-add_w;
+            const float by=narrow?hr.bottom-44*scale:hr.top+16*scale;
+            l.picker_recent_exclude_add=D2D1::RectF(bx,by,(std::min)(right-20*scale,bx+add_w),by+32*scale);
+            const float remove_w=button_w(I::Remove,80);
+            if(vm.settings_picker_recent_excludes.empty()) {
+                l.picker_recent_exclude_empty=row(44.0f,true);
+            } else {
+                l.picker_recent_exclude_rows.reserve(vm.settings_picker_recent_excludes.size());
+                l.picker_recent_exclude_remove.reserve(vm.settings_picker_recent_excludes.size());
+                for(size_t i=0;i<vm.settings_picker_recent_excludes.size();++i) {
+                    const auto r=row(56.0f,true);
+                    l.picker_recent_exclude_rows.push_back(r);
+                    l.picker_recent_exclude_remove.push_back(D2D1::RectF(
+                        r.right-12*scale-remove_w,r.top+12*scale,
+                        r.right-12*scale,r.top+44*scale));
+                }
+            }
+        }
         section(I::SettingsSecStartupTray);
         l.startup_row[0]=row(64);
         l.start_in_tray_row=row(64,true);

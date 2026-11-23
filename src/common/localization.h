@@ -5026,6 +5026,15 @@ enum class StringId : UINT {
     ColorFormatRgb = IDS_COLOR_FORMAT_RGB,
     ColorFormatHsl = IDS_COLOR_FORMAT_HSL,
     ColorEyedropper = IDS_COLOR_EYEDROPPER,
+    PickerShowRecent = IDS_PICKER_SHOW_RECENT,
+    PickerShowRecentDesc = IDS_PICKER_SHOW_RECENT_DESC,
+    PickerRecentExclude = IDS_PICKER_RECENT_EXCLUDE,
+    PickerRecentExcludeDesc = IDS_PICKER_RECENT_EXCLUDE_DESC,
+    PickerRecentExcludeAdd = IDS_PICKER_RECENT_EXCLUDE_ADD,
+    PickerRecentExcludeRemoveTip = IDS_PICKER_RECENT_EXCLUDE_REMOVE_TIP,
+    PickerRecentExcludeEmpty = IDS_PICKER_RECENT_EXCLUDE_EMPTY,
+    PickerRecentExcludePick = IDS_PICKER_RECENT_EXCLUDE_PICK,
+    PickerRecentExcludeAddTip = IDS_PICKER_RECENT_EXCLUDE_ADD_TIP,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

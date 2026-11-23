@@ -5014,4 +5014,13 @@ BEGIN
     IDS_COLOR_FORMAT_RGB "RGB"
     IDS_COLOR_FORMAT_HSL "HSL"
     IDS_COLOR_EYEDROPPER "吸取螢幕顏色"
+    IDS_PICKER_SHOW_RECENT "在檔案對話方塊中顯示「最近使用」"
+    IDS_PICKER_SHOW_RECENT_DESC "關閉後，Pulse 的開啟和儲存對話方塊側欄不再列出「最近使用」，對所有軟體和對話方塊類型生效"
+    IDS_PICKER_RECENT_EXCLUDE "排除資料夾"
+    IDS_PICKER_RECENT_EXCLUDE_DESC "這些資料夾及其子資料夾不會出現在檔案對話方塊側欄的「最近使用」中。不影響已開啟標籤、快速存取、收藏和工作區，也不影響主視窗的最近記錄"
+    IDS_PICKER_RECENT_EXCLUDE_ADD "新增資料夾…"
+    IDS_PICKER_RECENT_EXCLUDE_REMOVE_TIP "從排除清單中移除"
+    IDS_PICKER_RECENT_EXCLUDE_EMPTY "尚未排除資料夾"
+    IDS_PICKER_RECENT_EXCLUDE_PICK "選擇要從「最近使用」中排除的資料夾"
+    IDS_PICKER_RECENT_EXCLUDE_ADD_TIP "新增要從「最近使用」中排除的資料夾"
 END

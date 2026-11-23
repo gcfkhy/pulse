@@ -23,6 +23,7 @@ struct PickerAppearanceSnapshot {
     bool zebra_rows = true;
     bool size_bar = false;
     bool thumbnail_badges = true;
+    bool show_recent_places = true; // sidebar "Recent" group
     int blank_click_action = 0;
     int preview_trigger = 0;
     int hover_preview_delay_ms = 500;

@@ -10,6 +10,7 @@
 #include "app_ops_ui.h"
 #include "app_commands.h"
 #include "app_catalog.h"
+#include "picker_recent_excludes.h"
 #include "places.h"
 #include "session.h"
 #include "../common/localization.h"
@@ -303,7 +304,11 @@ void PublishPickerPlaces(AppState& s, bool force) {
     for (const auto& group : window->places.starred_groups)
         snapshot.starred_groups.push_back({group.id, group.name});
     if (const auto* tab = ActiveTab(*window); tab && !fs::IsVirtualPath(tab->current_path)) snapshot.current = tab->current_path;
-    for (const auto& folder : KnownFolders(*window)) snapshot.folders.push_back({folder.path, folder.label, folder.open, folder.pinned});
+    const auto& recent_excludes = window->appPrefs.picker_recent_excludes;
+    for (const auto& folder : KnownFolders(*window)) {
+        if (!app::KeepPickerRecentEntry(folder.path, folder.open, folder.pinned, recent_excludes)) continue;
+        snapshot.folders.push_back({folder.path, folder.label, folder.open, folder.pinned});
+    }
     picker_places::Publish(snapshot);
 }
 

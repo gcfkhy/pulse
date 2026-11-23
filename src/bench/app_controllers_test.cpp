@@ -29,6 +29,7 @@
 #include "../app/entry_sort.h"
 #include "../app/toolbar_apps.h"
 #include "../app/app_prefs.h"
+#include "../app/picker_recent_excludes.h"
 #include "../ui/toolbar_layout.h"
 #include "../ui/favorites_bar_layout.h"
 #include "../common/preview_packs.h"
@@ -2703,6 +2704,117 @@ int wmain(int argc, wchar_t** argv) {
         !pulse::l10n::Get(pulse::l10n::StringId::ListSelectionOutlineDesc).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::ListThumbnailBadges).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::ListThumbnailBadgesDesc).empty());
+    passed &= Report("dialog Recent group shows by default and the switch persists",
+        prefs.picker_show_recent && !pulse::l10n::Get(pulse::l10n::StringId::PickerShowRecent).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::PickerShowRecentDesc).empty());
+    settings_ui.ToggleUi(82);
+    passed &= Report("dialog Recent group switch turns off and persists",
+        !prefs.picker_show_recent && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.picker_show_recent);
+    parsed_prefs.picker_show_recent = false;
+    passed &= Report("legacy preferences keep the dialog Recent group",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.picker_show_recent);
+    settings_ui.ToggleUi(82);
+    passed &= Report("dialog Recent group switch turns back on",
+        prefs.picker_show_recent && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.picker_show_recent);
+    {
+        using pulse::app::KeepPickerRecentEntry;
+        using pulse::app::NormalizePickerRecentExclude;
+        using pulse::app::NormalizePickerRecentExcludes;
+        using pulse::app::PickerRecentPathExcluded;
+        using pulse::path::IsSamePathOrUnder;
+        const std::vector<std::wstring> work{L"D:\\Work"};
+        passed &= Report("Recent exclude matches the folder itself",
+            IsSamePathOrUnder(L"D:\\Work", L"D:\\Work") && PickerRecentPathExcluded(L"D:\\Work", work));
+        passed &= Report("Recent exclude matches a subfolder",
+            IsSamePathOrUnder(L"D:\\Work\\src", L"D:\\Work") && PickerRecentPathExcluded(L"D:\\Work\\src\\a", work));
+        passed &= Report("Recent exclude does not match a sibling prefix",
+            !IsSamePathOrUnder(L"D:\\Work2", L"D:\\Work") && !PickerRecentPathExcluded(L"D:\\Work2\\a", work) &&
+            !IsSamePathOrUnder(L"D:\\Work", L"D:\\Work2"));
+        passed &= Report("Recent exclude match is case-insensitive",
+            IsSamePathOrUnder(L"d:\\work\\Src", L"D:\\WORK"));
+        passed &= Report("Recent exclude ignores a trailing separator",
+            IsSamePathOrUnder(L"D:\\Work\\", L"D:\\Work") && IsSamePathOrUnder(L"D:\\Work", L"D:\\Work\\"));
+        passed &= Report("Recent exclude accepts mixed slashes",
+            IsSamePathOrUnder(L"D:/Work/src", L"D:\\Work") && IsSamePathOrUnder(L"D:\\Work\\src", L"D:/Work"));
+        passed &= Report("Recent exclude matches UNC and long-path spellings",
+            IsSamePathOrUnder(L"\\\\server\\share\\dir", L"\\\\server\\share") &&
+            !IsSamePathOrUnder(L"\\\\server\\share2", L"\\\\server\\share") &&
+            IsSamePathOrUnder(L"\\\\?\\C:\\Work\\a", L"C:\\Work") &&
+            IsSamePathOrUnder(L"C:\\Work\\a", L"\\\\?\\C:\\Work") &&
+            IsSamePathOrUnder(L"\\\\?\\UNC\\server\\share\\dir", L"\\\\server\\share"));
+        passed &= Report("empty Recent exclude list keeps every path",
+            !PickerRecentPathExcluded(L"D:\\Work", {}) &&
+            KeepPickerRecentEntry(L"D:\\Work", false, false, {}));
+        passed &= Report("excluded Recent rows drop from the snapshot",
+            !KeepPickerRecentEntry(L"D:\\Work", false, false, work) &&
+            !KeepPickerRecentEntry(L"D:\\Work\\src", false, false, work));
+        passed &= Report("open and pinned folders stay in the snapshot when excluded",
+            KeepPickerRecentEntry(L"D:\\Work", true, false, work) &&
+            KeepPickerRecentEntry(L"D:\\Work", false, true, work) &&
+            KeepPickerRecentEntry(L"D:\\Work", true, true, work));
+        passed &= Report("Recent exclude normalize strips slash, prefix and trailing separator",
+            NormalizePickerRecentExclude(L"  D:/Work\\  ") == L"D:\\Work" &&
+            NormalizePickerRecentExclude(L"\\\\?\\C:\\Work\\") == L"C:\\Work" &&
+            NormalizePickerRecentExclude(L"\\\\?\\UNC\\server\\share\\") == L"\\\\server\\share" &&
+            NormalizePickerRecentExclude(L"C:\\") == L"C:\\" &&
+            NormalizePickerRecentExclude(L"   ").empty());
+        const auto cleaned = NormalizePickerRecentExcludes({
+            L"", L"D:\\Work", L"d:\\work\\", L"D:/Work", L"E:\\Temp", std::wstring(L"C:\\") + std::wstring(1100, L'x')});
+        passed &= Report("Recent exclude load drops empty, duplicate and overlong paths",
+            cleaned.size() == 2 && cleaned[0] == L"D:\\Work" && cleaned[1] == L"E:\\Temp");
+        std::vector<std::wstring> many;
+        for (int i = 0; i < 80; ++i) many.push_back(L"D:\\F" + std::to_wstring(i));
+        passed &= Report("Recent exclude list is capped",
+            NormalizePickerRecentExcludes(many).size() == pulse::app::kPickerRecentExcludeLimit);
+        parsed_prefs.picker_recent_excludes = {L"keep"};
+        passed &= Report("legacy preferences start with an empty Recent exclude list",
+            parsed_prefs.FromJson(L"{}") && parsed_prefs.picker_recent_excludes.empty());
+        prefs.picker_recent_excludes = {L"D:\\Work", L"\\\\server\\share"};
+        passed &= Report("Recent exclude list round-trips through preferences JSON",
+            parsed_prefs.FromJson(prefs.ToJson()) &&
+            parsed_prefs.picker_recent_excludes == prefs.picker_recent_excludes);
+        parsed_prefs.FromJson(L"{\"picker_recent_excludes\":[\"\",\"D:/Work\",\"d:\\\\work\\\\\",\"E:\\\\Temp\"]}");
+        passed &= Report("Recent exclude JSON drops empty and duplicate folders",
+            parsed_prefs.picker_recent_excludes.size() == 2 &&
+            parsed_prefs.picker_recent_excludes[0] == L"D:\\Work" &&
+            parsed_prefs.picker_recent_excludes[1] == L"E:\\Temp");
+        parsed_prefs.ResetToDefaults();
+        passed &= Report("reset clears the Recent exclude list", parsed_prefs.picker_recent_excludes.empty());
+        passed &= Report("Recent exclude settings have localized text",
+            !pulse::l10n::Get(pulse::l10n::StringId::PickerRecentExclude).empty() &&
+            !pulse::l10n::Get(pulse::l10n::StringId::PickerRecentExcludeDesc).empty() &&
+            !pulse::l10n::Get(pulse::l10n::StringId::PickerRecentExcludeAdd).empty() &&
+            !pulse::l10n::Get(pulse::l10n::StringId::PickerRecentExcludeEmpty).empty());
+        std::wstring picked = L"D:\\Work";
+        SettingsController::UiCallbacks exclude_ui;
+        exclude_ui.pick_folder = [&](std::wstring& path, std::wstring_view) {
+            path = picked;
+            return true;
+        };
+        SettingsEffect exclude_effect = SettingsEffect::None;
+        exclude_ui.apply_effects = [&](SettingsEffect effect) { exclude_effect = effect; };
+        settings_ui.BindUi(prefs, context, index_client, network_client, std::move(exclude_ui));
+        prefs.picker_recent_excludes.clear();
+        settings_ui.AddPickerRecentExclude();
+        passed &= Report("settings add a Recent exclude folder",
+            prefs.picker_recent_excludes.size() == 1 && prefs.picker_recent_excludes[0] == L"D:\\Work" &&
+            HasEffect(exclude_effect, SettingsEffect::PickerPlaces));
+        picked = L"d:\\work\\";
+        exclude_effect = SettingsEffect::None;
+        settings_ui.AddPickerRecentExclude();
+        passed &= Report("settings ignore a duplicate Recent exclude",
+            prefs.picker_recent_excludes.size() == 1 && exclude_effect == SettingsEffect::None);
+        picked = L"E:\\Temp";
+        settings_ui.AddPickerRecentExclude();
+        passed &= Report("settings append another Recent exclude",
+            prefs.picker_recent_excludes.size() == 2 && prefs.picker_recent_excludes[1] == L"E:\\Temp");
+        settings_ui.RemovePickerRecentExclude(0);
+        passed &= Report("settings remove a Recent exclude folder",
+            prefs.picker_recent_excludes.size() == 1 && prefs.picker_recent_excludes[0] == L"E:\\Temp");
+        settings_ui.RemovePickerRecentExclude(5);
+        passed &= Report("settings ignore an out-of-range Recent exclude removal",
+            prefs.picker_recent_excludes.size() == 1);
+    }
     passed &= Report("selected items have no outline by default", !prefs.list_selection_outline);
     settings_ui.ToggleUi(33);
     passed &= Report("outline selected items enables and persists",

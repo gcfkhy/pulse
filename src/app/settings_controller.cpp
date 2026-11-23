@@ -4,6 +4,7 @@
 #include "../common/localization.h"
 #include "settings_controller.h"
 #include "blank_pane_click.h"
+#include "picker_recent_excludes.h"
 #include "default_file_manager.h"
 #include "shell_integration_registry.h"
 #include "../index/index_client.h"
@@ -1465,6 +1466,9 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 42) {
         prefs_->dialog_jump_auto = !prefs_->dialog_jump_auto;
         SaveAndApply(SettingsEffect::GlobalSearch);
+    } else if (index == 82) {
+        prefs_->picker_show_recent = !prefs_->picker_show_recent;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 44) {
         prefs_->jump_history = !prefs_->jump_history;
         SaveAndApply(SettingsEffect::GlobalSearch);
@@ -1541,6 +1545,24 @@ void SettingsController::ToggleVolume(int position) {
     task.key = volume.id;
     task.enabled = !volume.enabled;
     StartUiTask(std::move(task));
+}
+
+void SettingsController::AddPickerRecentExclude() {
+    if (!prefs_ || !ui_.pick_folder) return;
+    std::wstring path;
+    if (!prefs_->picker_recent_excludes.empty())
+        path = prefs_->picker_recent_excludes.back();
+    if (!ui_.pick_folder(path, l10n::Get(l10n::StringId::PickerRecentExcludePick).c_str())) return;
+    if (!pulse::app::AddPickerRecentExclude(prefs_->picker_recent_excludes, path)) return;
+    SaveAndApply(SettingsEffect::PickerPlaces);
+}
+
+void SettingsController::RemovePickerRecentExclude(int position) {
+    if (!prefs_ || position < 0 ||
+        position >= static_cast<int>(prefs_->picker_recent_excludes.size())) return;
+    prefs_->picker_recent_excludes.erase(
+        prefs_->picker_recent_excludes.begin() + static_cast<size_t>(position));
+    SaveAndApply(SettingsEffect::PickerPlaces);
 }
 
 void SettingsController::AddExclude() {

@@ -70,6 +70,19 @@ int main() {
     Check(spec.initial_path == L"C:\\fixture" && spec.filename == L"keep.txt" && spec.show_hidden &&
         spec.advisory_file_filters && spec.skip_access_validation && spec.allow_multiselect && spec.filters[0].pattern == L"*.txt",
         "appearance does not overwrite dialog request semantics");
+    {
+        PickerAppearanceSnapshot recent;
+        pulse::ui::FolderPickerSpec recent_spec;
+        Check(ParsePickerAppearanceJson(L"{}", recent) && recent.show_recent_places, "Recent group shows by default");
+        ApplyPickerAppearanceToSpec(recent, recent_spec);
+        Check(recent_spec.show_recent_places, "default snapshot keeps Recent in the dialog spec");
+        Check(ParsePickerAppearanceJson(L"{\"picker_show_recent\":false}", recent) && !recent.show_recent_places,
+            "picker_show_recent=false reaches the snapshot");
+        ApplyPickerAppearanceToSpec(recent, recent_spec);
+        Check(!recent_spec.show_recent_places, "disabled snapshot hides Recent in the dialog spec");
+        AppPrefs recent_prefs; recent_prefs.persist = false; recent_prefs.picker_show_recent = false;
+        Check(!PickerAppearanceFromPrefs(recent_prefs).show_recent_places, "main prefs carry the Recent switch");
+    }
     Check(!ParsePickerAppearanceJson(L"{broken}", value) && value.accent_rgb == 0xABCD12u, "malformed input preserves output");
     Check(ParsePickerAppearanceJson(LR"({"nested":{"theme_mode":2,"ui_font_scale":125},"language":"unsupported","theme_mode":99,"text_render":99,"row_height":4,"ui_font_scale":111,"accent_rgb":"oops"})", value) &&
         value.theme_mode == -1 && value.language == L"system" && value.ui_font_scale == 100 && value.text_render == 0 &&

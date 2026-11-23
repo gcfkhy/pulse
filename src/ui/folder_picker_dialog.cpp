@@ -1742,7 +1742,7 @@ private:
         if (!(spec_.native_options & FOS_HIDEPINNEDPLACES))
             AppendPickerSharedPlaces(vm_, pulse_places_, collapsed_[6], collapsed_[7], folded_favorite_groups_, PickerLeafName);
         add_context(4, l10n::Get(l10n::StringId::PickerPulseOpenPlaces), true);
-        if (!(spec_.native_options & FOS_HIDEMRUPLACES))
+        if (spec_.show_recent_places && !(spec_.native_options & FOS_HIDEMRUPLACES))
             add_context(5, l10n::Get(l10n::StringId::Recent), false);
 
         SidebarGroup drives;

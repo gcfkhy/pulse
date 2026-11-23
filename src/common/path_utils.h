@@ -38,4 +38,24 @@ inline std::wstring StripExtendedPathPrefix(std::wstring_view p) {
     return std::wstring(p);
 }
 
+// True when `candidate` is `root` or a descendant of `root`. Matching is
+// case-insensitive, ignores a trailing separator and accepts either slash
+// direction or a long-path / UNC prefix. The separator after `root` must end
+// the name, so C:\Work does not catch C:\Work2.
+inline bool IsSamePathOrUnder(std::wstring_view candidate, std::wstring_view root) {
+    if (root.empty()) return false;
+    std::wstring left = StripExtendedPathPrefix(candidate);
+    std::wstring right = StripExtendedPathPrefix(root);
+    for (wchar_t& c : left) if (c == L'/') c = L'\\';
+    for (wchar_t& c : right) if (c == L'/') c = L'\\';
+    while (left.size() > 1 && left.back() == L'\\') left.pop_back();
+    while (right.size() > 1 && right.back() == L'\\') right.pop_back();
+    if (right.empty()) return false;
+    if (left.size() < right.size()) return false;
+    if (CompareStringOrdinal(left.data(), static_cast<int>(right.size()),
+                             right.data(), static_cast<int>(right.size()), TRUE) != CSTR_EQUAL)
+        return false;
+    return left.size() == right.size() || left[right.size()] == L'\\';
+}
+
 } // namespace pulse::path

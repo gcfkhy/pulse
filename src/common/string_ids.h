@@ -5034,5 +5034,14 @@
 #define IDS_COLOR_FORMAT_RGB                                                             6470
 #define IDS_COLOR_FORMAT_HSL                                                             6471
 #define IDS_COLOR_EYEDROPPER                                                             6472
+#define IDS_PICKER_SHOW_RECENT                                                           6473
+#define IDS_PICKER_SHOW_RECENT_DESC                                                      6474
+#define IDS_PICKER_RECENT_EXCLUDE                                                        6475
+#define IDS_PICKER_RECENT_EXCLUDE_DESC                                                   6476
+#define IDS_PICKER_RECENT_EXCLUDE_ADD                                                    6477
+#define IDS_PICKER_RECENT_EXCLUDE_REMOVE_TIP                                             6478
+#define IDS_PICKER_RECENT_EXCLUDE_EMPTY                                                  6479
+#define IDS_PICKER_RECENT_EXCLUDE_PICK                                                   6480
+#define IDS_PICKER_RECENT_EXCLUDE_ADD_TIP                                                6481
 
 #endif  // PULSE_STRING_IDS_H

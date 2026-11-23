@@ -728,6 +728,8 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_global_search_double_ctrl_ms = s.appPrefs.global_search_double_ctrl_ms;
             vm.settings_dialog_jump_bar = s.appPrefs.dialog_jump_bar;
             vm.settings_dialog_jump_auto = s.appPrefs.dialog_jump_auto;
+            vm.settings_picker_show_recent = s.appPrefs.picker_show_recent;
+            vm.settings_picker_recent_excludes = s.appPrefs.picker_recent_excludes;
             vm.settings_jump_history = s.appPrefs.jump_history;
             vm.settings_jump_history_empty = s.core.jumpHistory->Size() == 0;
             vm.settings_global_search_apps = s.appPrefs.global_search_apps;
@@ -2747,6 +2749,8 @@ std::wstring TooltipForHover(AppState& s) {
         if (s.hoverControlIndex == 1) return text(I::SettingsSystemFoldersTip);
         return s.hoverControlIndex == 0 ? text(I::TooltipAddExclusion) : L"";
     case R::SettingsIndexExcludeRemove: return text(I::TooltipRemoveExclusion);
+    case R::SettingsPickerRecentExcludeAction: return text(I::PickerRecentExcludeAddTip);
+    case R::SettingsPickerRecentExcludeRemove: return text(I::PickerRecentExcludeRemoveTip);
     case R::SettingsDiagnosticsAction: {
         static constexpr I actions[] = {
             I::OpenDiagnostics, I::ClearDiagnostics, I::ExportDiagnostics,

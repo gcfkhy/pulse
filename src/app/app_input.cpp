@@ -3361,6 +3361,12 @@ LRESULT HandleLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARA
         } else if (hit.region == ui::HitTestResult::SettingsIndexExcludeRemove) {
             s->settings.RemoveExclude(hit.index);
             InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (hit.region == ui::HitTestResult::SettingsPickerRecentExcludeAction) {
+            s->settings.AddPickerRecentExclude();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (hit.region == ui::HitTestResult::SettingsPickerRecentExcludeRemove) {
+            s->settings.RemovePickerRecentExclude(hit.index);
+            InvalidateRect(hwnd, nullptr, FALSE);
         } else if (hit.region == ui::HitTestResult::SettingsNetworkAction) {
             s->settings.NetworkAction(hit.index);
             InvalidateRect(hwnd, nullptr, FALSE);

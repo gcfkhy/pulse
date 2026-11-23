@@ -5016,6 +5016,15 @@ BEGIN
     IDS_COLOR_FORMAT_RGB "RGB"
     IDS_COLOR_FORMAT_HSL "HSL"
     IDS_COLOR_EYEDROPPER "吸取屏幕颜色"
+    IDS_PICKER_SHOW_RECENT "在文件对话框中显示“最近使用”"
+    IDS_PICKER_SHOW_RECENT_DESC "关闭后，Pulse 的打开和保存对话框侧栏不再列出“最近使用”，对所有软件和对话框类型生效"
+    IDS_PICKER_RECENT_EXCLUDE "排除文件夹"
+    IDS_PICKER_RECENT_EXCLUDE_DESC "这些文件夹及其子文件夹不会出现在文件对话框侧栏的“最近使用”中。不影响已打开标签、快速访问、收藏和工作区，也不影响主窗口的最近记录"
+    IDS_PICKER_RECENT_EXCLUDE_ADD "添加文件夹…"
+    IDS_PICKER_RECENT_EXCLUDE_REMOVE_TIP "从排除列表中移除"
+    IDS_PICKER_RECENT_EXCLUDE_EMPTY "尚未排除文件夹"
+    IDS_PICKER_RECENT_EXCLUDE_PICK "选择要从“最近使用”中排除的文件夹"
+    IDS_PICKER_RECENT_EXCLUDE_ADD_TIP "添加要从“最近使用”中排除的文件夹"
 END
 
 LANGUAGE 0x09, 0x01
@@ -10031,6 +10040,15 @@ BEGIN
     IDS_COLOR_FORMAT_RGB "RGB"
     IDS_COLOR_FORMAT_HSL "HSL"
     IDS_COLOR_EYEDROPPER "Pick color from screen"
+    IDS_PICKER_SHOW_RECENT "Show “Recent” in file dialogs"
+    IDS_PICKER_SHOW_RECENT_DESC "When off, the sidebar of Pulse open and save dialogs no longer lists “Recent”, for every app and dialog type"
+    IDS_PICKER_RECENT_EXCLUDE "Exclude folders"
+    IDS_PICKER_RECENT_EXCLUDE_DESC "These folders and their subfolders no longer appear under “Recent” in the file dialog sidebar. Open tabs, Quick access, favorites, workspaces and the main window’s recents are unchanged"
+    IDS_PICKER_RECENT_EXCLUDE_ADD "Add folder…"
+    IDS_PICKER_RECENT_EXCLUDE_REMOVE_TIP "Remove from the exclusion list"
+    IDS_PICKER_RECENT_EXCLUDE_EMPTY "No excluded folders"
+    IDS_PICKER_RECENT_EXCLUDE_PICK "Choose a folder to hide from Recent"
+    IDS_PICKER_RECENT_EXCLUDE_ADD_TIP "Add a folder to hide from Recent"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

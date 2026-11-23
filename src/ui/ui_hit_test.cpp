@@ -365,6 +365,19 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (vm.settings_dialog_jump_bar && ContainsPt(lay.dialog_jump_auto_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 42; return r;
                 }
+                if (ContainsPt(lay.picker_recent_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 82; return r;
+                }
+                if (ContainsPt(lay.picker_recent_exclude_add, x, y)) {
+                    r.region = HitTestResult::SettingsPickerRecentExcludeAction; r.index = 0; return r;
+                }
+                for (size_t i = 0; i < lay.picker_recent_exclude_remove.size(); ++i) {
+                    if (ContainsPt(lay.picker_recent_exclude_remove[i], x, y)) {
+                        r.region = HitTestResult::SettingsPickerRecentExcludeRemove;
+                        r.index = static_cast<int>(i);
+                        return r;
+                    }
+                }
 
                 if(vm.settings_integration_enabled) for(int i=0;i<3;++i) {
                     for(int j=0;j<IntegrationChoiceCount(i);++j) if(ContainsPt(lay.integration_segments[i][j],x,y)) {r.region=HitTestResult::SettingsIntegration;r.index=20+i*3+j;return r;}
