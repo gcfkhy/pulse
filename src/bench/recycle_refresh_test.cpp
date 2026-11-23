@@ -43,6 +43,10 @@ int main() {
     check(pulse::app::IsHostRoutedMessage(WM_RECYCLE_SHELL_CHANGED) &&
         pulse::app::IsHostRoutedMessage(pulse::WM_RECYCLE_INFO),
         "hidden service host forwards both recycle notifications and query results");
+    // An external "Empty Recycle Bin" raises only these two on the bin folder; losing either
+    // brings back the stale sidebar count (measured against the real Shell, not inferred).
+    check((pulse::app::kRecycleWatchEvents & SHCNE_UPDATEIMAGE) && (pulse::app::kRecycleWatchEvents & SHCNE_EXTENDED_EVENT),
+        "bin watch subscribes to the events an external empty or recycle actually raises");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const auto root = std::filesystem::absolute(std::filesystem::path("bench_data") /
         ("recycle-watch-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64())));
