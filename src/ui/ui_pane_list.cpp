@@ -4333,8 +4333,10 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
 
     // In split mode the header lives inside each pane's rounded card (card_top = pane_rect.top);
     // in single-pane mode the title strip stays on the shared sheet above the card.
+    // A lone pane that hides its title row gives that space to the list, so the card starts at the top.
     const bool pane_cut = pane_alpha_ >= 0.0f;
-    const float card_top = split ? pane_rect.top : (std::min)(pane_rect.bottom, pane_rect.top + pane_header_height_);
+    const float headerH = PaneHeaderHeightFor(pane);
+    const float card_top = split ? pane_rect.top : (std::min)(pane_rect.bottom, pane_rect.top + headerH);
     const D2D1_COLOR_F dim_card = MixColor(theme.surface_card, theme.bg, vm.dark ? 0.45f : 0.62f);
     const D2D1_COLOR_F resolved_card_rgb = (multi_pane && !IsHighContrast())
         ? MixColor(dim_card, theme.surface_card, focus_t)
@@ -4351,7 +4353,6 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                     card_radius);
     if (pane_cut) dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
-    const float headerH = PaneHeaderHeightFor(pane);
     struct TextBgScope {
         D2D1_COLOR_F& slot;
         D2D1_COLOR_F saved;
