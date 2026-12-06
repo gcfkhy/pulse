@@ -16,6 +16,7 @@
 #include "../drive_verbs.h"
 #include "../git_ui.h"
 #include "../app_messages.h"
+#include "../ai_assistant.h"
 #include "../ai_assistant_chat.h"
 #include "../context_menu.h"
 #include "../favorites_bar.h"
@@ -657,7 +658,7 @@ constexpr Def kDefs[] = {
      +[](AppState& s) { CloseActiveTab(s); }, kAlways},
     {"window.reopen", I::ActReopenClosed, I::ActDomTabs, L"\xE7A7", P::None, L"Ctrl+Shift+T", 0,
      +[](AppState& s) { ReopenLastClosed(s); }, kAlways},
-    {"tab.to_window", I::ActTabToWindow, I::ActDomTabs, L"\xE8A7", P::None, L"Ctrl+Shift+M", 0,
+    {"tab.to_window", I::ActTabToWindow, I::ActDomTabs, L"\xF5D2", P::None, L"Ctrl+Shift+M", 0,
      +[](AppState& s) { Post(s, WM_MOVE_TAB_TO_NEW_WINDOW); }, kAlways},
     // 窗口与分栏
     {"window.layout", I::ActLayout, I::ActDomWindow, nullptr, P::LayoutSideBySide, kNoKey, 0,
@@ -666,23 +667,23 @@ constexpr Def kDefs[] = {
      +[](AppState& s) { MarkTargetPane(s); }, FillPanes},
     {"pane.to_window", I::ActPaneToWindow, I::ActDomWindow, L"\xE8A7", P::None, kNoKey, 0, PaneToWindow,
      FillPanes},
-    {"window.new", I::ActNewWindow, I::ActDomWindow, L"\xE78B", P::None, L"Ctrl+N", 0,
+    {"window.new", I::ActNewWindow, I::ActDomWindow, L"\xF5D3", P::None, L"Ctrl+N", 0,
      +[](AppState& s) { Post(s, WM_NEW_WINDOW); }, kAlways},
     {"window.close", I::ActCloseWindow, I::ActDomWindow, L"\xE8BB", P::None, L"Ctrl+Shift+W", 0,
      +[](AppState& s) { Post(s, WM_CLOSE); }, kAlways},
-    {"window.overview", I::WindowOverviewTitle, I::ActDomWindow, L"\xE7C4", P::None, L"Ctrl+Shift+O", 0,
+    {"window.overview", I::WindowOverviewTitle, I::ActDomWindow, L"\xF5D4", P::None, L"Ctrl+Shift+O", 0,
      +[](AppState& s) { ToggleWindowOverview(s); }, kAlways},
-    {"window.arrange", I::ArrangeSideBySide, I::ActDomWindow, L"\xE8A9", P::None, kNoKey, 0,
+    {"window.arrange", I::ArrangeSideBySide, I::ActDomWindow, L"\xF5DC", P::None, kNoKey, 0,
      +[](AppState& s) { ArrangeWindows(s, WindowArrangeLayout::SideBySide); }, kAlways},
-    {"window.arrange", I::ArrangeStacked, I::ActDomWindow, L"\xE8A9", P::None, kNoKey, 0,
+    {"window.arrange", I::ArrangeStacked, I::ActDomWindow, L"\xF5DC", P::None, kNoKey, 0,
      +[](AppState& s) { ArrangeWindows(s, WindowArrangeLayout::Stacked); }, kAlways},
-    {"window.arrange", I::ArrangeColumns, I::ActDomWindow, L"\xE8A9", P::None, kNoKey, 0,
+    {"window.arrange", I::ArrangeColumns, I::ActDomWindow, L"\xF5DC", P::None, kNoKey, 0,
      +[](AppState& s) { ArrangeWindows(s, WindowArrangeLayout::Columns); }, kAlways},
-    {"window.arrange", I::ArrangeTile, I::ActDomWindow, L"\xE8A9", P::None, kNoKey, 0,
+    {"window.arrange", I::ArrangeTile, I::ActDomWindow, L"\xF5DC", P::None, kNoKey, 0,
      +[](AppState& s) { ArrangeWindows(s, WindowArrangeLayout::Tile); }, kAlways},
-    {"window.arrange", I::ArrangeMain, I::ActDomWindow, L"\xE8A9", P::None, kNoKey, 0,
+    {"window.arrange", I::ArrangeMain, I::ActDomWindow, L"\xF5DC", P::None, kNoKey, 0,
      +[](AppState& s) { ArrangeWindows(s, WindowArrangeLayout::Main); }, kAlways},
-    {"window.arrange", I::ArrangeCascade, I::ActDomWindow, L"\xE8A9", P::None, kNoKey, 0,
+    {"window.arrange", I::ArrangeCascade, I::ActDomWindow, L"\xF5DC", P::None, kNoKey, 0,
      +[](AppState& s) { ArrangeWindows(s, WindowArrangeLayout::Cascade); }, kAlways},
     {"window.merge", I::ActMergeWindows, I::ActDomWindow, L"\xE8C8", P::None, L"Ctrl+Shift+J", 0,
      +[](AppState& s) { MergeAllWindows(s); }, kAlways},
@@ -800,9 +801,9 @@ constexpr Def kDefs[] = {
     {"tab.group", I::ActTabGroup, I::ActDomTabs, L"\xF168", P::None, kNoKey, 0, kNoRun, FillTabGroup, PickTabGroup},
     {"tab.duplicate", I::TabDuplicate, I::ActDomTabs, L"\xE8C8", P::None, kNoKey, 0,
      +[](AppState& s) { RunTab(s, CmdTabDuplicate); }, kAlways},
-    {"tab.close_others", I::TabCloseOthers, I::ActDomTabs, L"\xE711", P::None, kNoKey, 0,
+    {"tab.close_others", I::TabCloseOthers, I::ActDomTabs, L"\xE711", P::None, L"Ctrl+Alt+W", 0,
      +[](AppState& s) { RunTab(s, CmdTabCloseOthers); }, FillManyTabs},
-    {"tab.activate", I::ActTabActivate, I::ActDomTabs, L"\xE7C4", P::None, L"Ctrl+Tab", 0, kNoRun, FillTabList, PickTab},
+    {"tab.activate", I::ActTabActivate, I::ActDomTabs, L"\xF5C7", P::None, L"Ctrl+Tab", 0, kNoRun, FillTabList, PickTab},
     {"pane.focus", I::ActPaneFocus, I::ActDomWindow, L"\xE7C4", P::None, L"Tab", 0, kNoRun, FillPaneList, PickPane},
     {"window.activate", I::ActWindowActivate, I::ActDomWindow, L"\xE78B", P::None, kNoKey, 0, kNoRun, FillWindowList,
      PickWindow},
@@ -865,12 +866,20 @@ constexpr Def kDefs[] = {
     {"toolbar.tools", I::ActToolbarTools, I::ActDomApp, L"\xE9E9", P::None, kNoKey, CmdCustomizeToolbar, kNoRun,
      kAlways, nullptr, true},
     // P4b: Git
+    {"git.source_control", I::GitScMenu, I::ActDomFiles, L"\xF003", P::None, kNoKey, 0,
+     +[](AppState& s) { RunGitCommand(s, kCmdGitSourceControl); }, FillGit},
     {"git.refresh", I::GitRefresh, I::ActDomFiles, L"\xE72C", P::None, kNoKey, 0,
      +[](AppState& s) { RunGitCommand(s, kCmdGitRefresh); }, FillGit},
     {"git.pull", I::GitPull, I::ActDomFiles, L"\xE896", P::None, kNoKey, 0,
      +[](AppState& s) { RunGitCommand(s, kCmdGitPull); }, FillGit},
     {"git.push", I::GitPush, I::ActDomFiles, L"\xE898", P::None, kNoKey, 0,
      +[](AppState& s) { RunGitCommand(s, kCmdGitPush); }, FillGit},
+    {"git.sync", I::GitSyncLabel, I::ActDomFiles, L"\xE895", P::None, kNoKey, 0,
+     +[](AppState& s) { RunGitCommand(s, kCmdGitSync); }, FillGit},
+    {"git.branches", I::GitScBranch, I::ActDomFiles, L"\xF003", P::None, kNoKey, 0,
+     +[](AppState& s) { RunGitCommand(s, kCmdGitBranches); }, FillGit},
+    {"git.history", I::GitHistoryGit, I::ActDomFiles, L"\xE81C", P::None, kNoKey, 0,
+     +[](AppState& s) { RunGitCommand(s, kCmdGitHistory); }, FillGit},
     // P4b: 云盘与驱动器
     {"cloud.keep", I::CloudKeepOnDevice, I::ActDomFiles, L"\xE718", P::None, kNoKey, CmdCloudKeep, kNoRun,
      FillCloudPin},
@@ -887,7 +896,7 @@ constexpr Def kDefs[] = {
     {"assistant.prefs", I::ActAssistantPrefs, I::ActDomApp, L"\xE713", P::None, kNoKey, 0,
      +[](AppState& s) { OpenSettingsTab(s, 13); }, kAlways},
     // 应用
-    {"app.settings_page", I::ActOpenSettings, I::ActDomApp, L"\xE713", P::None, kNoKey, CmdSettings,
+    {"app.settings_page", I::ActOpenSettings, I::ActDomApp, L"\xE713", P::None, L"Ctrl+,", CmdSettings,
      kNoRun, kAlways},
     {"app.shortcut_help", I::ShortcutHints, I::ActDomApp, L"\xE765", P::None, L"Ctrl+/", CmdShortcutHelp,
      kNoRun, kAlways},
@@ -915,7 +924,7 @@ constexpr std::pair<std::string_view, const wchar_t*> kSettingGlyphs[] = {
     {"theme", L"\xE706"}, {"window_effect", L"\xE81E"}, {"text_rendering", L"\xE8D2"},
     {"font_size", L"\xE8E9"}, {"language", L"\xE774"}, {"row_height", L"\xECE7"},
     {"click_to_open", L"\xE8B0"}, {"name_highlight", L"\xE7E6"}, {"blank_double_click", L"\xE72B"},
-    {"folders_first", L"\xE8CB"}, {"alias_mark", L"\xE8AC"}, {"tree_sticky", L"\xE840"}, {"mtime_marks", L"\xE916"},
+    {"folders_first", L"\xE8CB"}, {"alias_mark", L"\xE8AC"}, {"tree_sticky", L"\xE840"}, {"scroll_past_end", L"\xE74B"}, {"mtime_marks", L"\xEC92"},
     {"mtime_range", L"\xEC92"}, {"startup_open", L"\xE81C"}, {"new_tab_open", L"\xECCD"},
     {"external_open", L"\xE8AD"}, {"tray_icon", L"\xECAA"}, {"open_folders_with_pulse", L"\xEC50"},
     {"change_days", L"\xE9D5"},
@@ -970,6 +979,7 @@ std::vector<ActionView> ListActions(AppState& s) {
     out.reserve(static_cast<size_t>(kDefCount) + settings.size());
     for (int i = 0; i < kDefCount; ++i) {
         const Def& d = kDefs[i];
+        if (d.command == CmdAiOrganizeHere && !AiAssistantEnabled(s)) continue;
         ActionView v;
         v.index = i;
         v.id = d.id;
@@ -1012,6 +1022,7 @@ bool RunAction(AppState& s, int index, int choice) {
         return true;
     }
     const Def& d = kDefs[index];
+    if (d.command == CmdAiOrganizeHere && !AiAssistantEnabled(s)) return false;
     ActionView v;
     if (d.fill) d.fill(s, v);
     if (!v.enabled) return false;

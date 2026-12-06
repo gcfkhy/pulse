@@ -1,18 +1,22 @@
 #include "delete_departure.h"
+#include "tree_transfer_destination.h"
 #include "delete_preflight.h"
 // app_ops_ui.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
 #include "app_messages.h"
+#include "app_vfs_ops.h"
 #include "../ui/lumatext_renderer.h"
 #include "../ui/fluent_menu.h"
 #include "../ui/drag_drop.h"
 #include "../ui/file_operation_dialog.h"
+#include "../ui/file_operation_progress_state.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/batch_rename_dialog.h"
 #include "../ui/ai_list_overlay.h"
 #include "../ui/quick_preview_window.h"
 #include "../ui/typography.h"
 #include "../ui/color_picker.h"
+#include "../ui/confirm_dialog.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
 #include "../common/path_utils.h"
@@ -22,6 +26,7 @@
 #include "session.h"
 #include "context_menu.h"
 #include "batch_rename.h"
+#include "ai_assistant.h"
 #include "ai_assistant_chat.h"
 #include "ai_model_key.h"
 #include "ai_model_stream.h"
@@ -50,6 +55,7 @@
 #include <shobjidl.h>
 #include <shlwapi.h>
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <cmath>
 #include <cwctype>
@@ -98,9 +104,177 @@ static std::wstring FillText(std::wstring text, const wchar_t* key, const std::w
     return text;
 }
 
+void OpenTaskResult(AppState& s) {
+    const std::wstring path = s.taskResultPath;
+    if (path.empty()) return;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) { NavigateTo(s, path); return; }
+    const std::wstring parent = fs::ParentPath(path);
+    if (!parent.empty()) NavigateTo(s, parent);
+}
+
+struct FileClipboardPaste {
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> done{false};
+    HWND notify = nullptr;  // receives WM_FILE_CLIPBOARD_READY once `done` is set
+    ULONGLONG deadline = 0; // OpenClipboard retry budget, not remote rendering time.
+    uint32_t sequence = 0;
+    std::wstring folder;
+    app::TreeTransferDestinations targets;
+    ops::ClipboardData files;
+    ops::ClipboardFileRead result = ops::ClipboardFileRead::Busy;
+};
+
+namespace {
+void CALLBACK ReadFileClipboardPaste(PTP_CALLBACK_INSTANCE, void* context) noexcept {
+    const std::unique_ptr<std::shared_ptr<FileClipboardPaste>> owned(
+        static_cast<std::shared_ptr<FileClipboardPaste>*>(context));
+    auto& request = **owned;
+    try {
+        while (!request.cancelled.load() && GetTickCount64() < request.deadline) {
+            request.result = ops::TryReadClipboardFiles(request.files, request.sequence);
+            if (request.result != ops::ClipboardFileRead::Busy) break;
+            Sleep(20);
+        }
+    } catch (...) {
+        request.result = ops::ClipboardFileRead::Missing;
+    }
+    request.done.store(true, std::memory_order_release);
+    // WM_TIMER is only generated when no paint is pending, and a running file
+    // operation repaints continuously: the 25 ms poll alone measured >1 s (up
+    // to ~14 s) before a paste was submitted. The timer remains the fallback.
+    if (request.notify && !request.cancelled.load()) PostMessageW(request.notify, WM_FILE_CLIPBOARD_READY, 0, 0);
+}
+
+void NotifyClipboardPasteFailed(AppState& s) {
+    s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest,
+        l10n::Get(l10n::StringId::Paste), l10n::Get(l10n::StringId::OperationFailedMessage), {}, {}, 5000);
+}
+
+void PasteShellFileFormats(AppState& s, const app::TreeTransferDestinations& targets) {
+    std::vector<std::wstring> shell_ids;
+    bool shell_cut = false;
+    if (ops::ReadClipboardShellItems(shell_ids, shell_cut)) {
+        SubmitTreeTransfer(s, shell_ids, targets, shell_cut);
+        return; // Cancellation must never fall through to shell paste.
+    }
+    if (targets.invalid || targets.folders.size() != 1) {
+        ui::ConfirmDialogSpec note;
+        note.title = l10n::Get(l10n::StringId::Paste);
+        note.message = l10n::Get(l10n::StringId::TreeTransferShellSingleTarget);
+        note.single_button = true;
+        ui::ShowConfirmDialog(s.hwnd, note, s.darkMode, s.accentColor);
+        return;
+    }
+    const auto& destination = targets.folders.front();
+    ArmArrivalSelection(s, nullptr, 0, 8000);
+    if (!s.ops.RunShellVerb({ClipboardPath(destination)}, L"paste", true, s.hwnd) &&
+        !ops::PasteShellClipboard(destination))
+        NotifyClipboardPasteFailed(s);
+}
+
+void StartFileClipboardPaste(AppState& s, const app::Tab& tab, app::TreeTransferDestinations targets) {
+    const auto sequence = GetClipboardSequenceNumber();
+    if (const auto& pending = s.file_clipboard_paste; pending && pending->sequence == sequence &&
+        pending->folder == tab.current_path && pending->targets.invalid == targets.invalid &&
+        pending->targets.folders == targets.folders) return;
+    CancelFileClipboardPaste(s);
+    auto request = std::make_shared<FileClipboardPaste>();
+    request->sequence = sequence;
+    request->folder = tab.current_path;
+    request->targets = std::move(targets);
+    request->deadline = GetTickCount64() + 1500;
+    request->notify = s.hwnd;
+    auto context = std::make_unique<std::shared_ptr<FileClipboardPaste>>(request);
+    s.file_clipboard_paste = request;
+    if (!SetTimer(s.hwnd, kFileClipboardPasteTimer, 25, nullptr)) {
+        CancelFileClipboardPaste(s);
+        NotifyClipboardPasteFailed(s);
+        return;
+    }
+    auto* raw_context = context.release();  // the callback may run before submission returns
+    if (!TrySubmitThreadpoolCallback(ReadFileClipboardPaste, raw_context, nullptr)) {
+        context.reset(raw_context);
+        CancelFileClipboardPaste(s);
+        NotifyClipboardPasteFailed(s);
+    }
+}
+} // namespace
+
+void CancelFileClipboardPaste(AppState& s) {
+    if (!s.file_clipboard_paste) return;
+    s.file_clipboard_paste->cancelled.store(true);
+    s.file_clipboard_paste.reset();
+    KillTimer(s.hwnd, kFileClipboardPasteTimer);
+}
+
+void PollFileClipboardPaste(AppState& s) {
+    const auto request = s.file_clipboard_paste;
+    if (!request) return;
+    const auto* tab = ActiveTab(s);
+    if (!tab || tab->current_path != request->folder || tab->net_readonly) {
+        CancelFileClipboardPaste(s);
+        return;
+    }
+    // The worker bounds OpenClipboard retries. GetClipboardData may already
+    // be rendering a remote file list; its result must not be discarded just
+    // because the lock-acquisition deadline elapsed. Navigation still cancels.
+    if (!request->done.load(std::memory_order_acquire)) return;
+    CancelFileClipboardPaste(s);
+    if (request->result == ops::ClipboardFileRead::Changed) return;
+    const auto targets = TreeTransferDestinationsForTab(*tab);
+    if (targets.invalid != request->targets.invalid || targets.folders != request->targets.folders) return;
+    if (request->result != ops::ClipboardFileRead::Ready) {
+        if (request->result == ops::ClipboardFileRead::Missing &&
+            GetClipboardSequenceNumber() == request->sequence && ops::ClipboardHasShellFiles()) {
+            PasteShellFileFormats(s, targets);
+            return;
+        }
+        diagnostics::runtime::Event("file_clipboard_paste_unreadable", {{"status", static_cast<uint64_t>(request->result)}});
+        NotifyClipboardPasteFailed(s);
+        return;
+    }
+    if (GetClipboardSequenceNumber() != request->files.sequence) return;
+    std::vector<std::wstring> sources;
+    for (const auto& path : request->files.paths) sources.push_back(fs::NormalizePath(path));
+    bool moved = false;
+    const HWND hwnd = s.hwnd;
+    const auto paste_targets = app::ResolveClipboardTransferDestinations(request->folder, sources, targets);
+    if (SubmitTreeTransfer(s, sources, paste_targets, request->files.cut, nullptr, &moved) && moved) {
+        if (auto* live = GetAppState(hwnd); live == &s) TrackCutClipboard(*live, request->files);
+    }
+}
+
+void WatchQueuedTransfer(AppState& s, uint64_t task) {
+    if (task) s.queuedTransferNotices.push_back({task, GetTickCount64() + kQueuedTransferNoticeMs});
+}
+
+void NoteQueuedTransfers(AppState& s) {
+    if (s.queuedTransferNotices.empty()) return;
+    const ULONGLONG now = GetTickCount64();
+    const ops::OpStatus running = s.ops.Status();
+    bool show = false;
+    std::erase_if(s.queuedTransferNotices, [&](const QueuedTransferNotice& notice) {
+        const auto status = s.ops.QueryTask(notice.task);
+        if (!status || status->phase != ops::OpPhase::Queued) return true;  // started, finished or gone
+        if (now < notice.due) return false;
+        // Still waiting while another task runs: it really is behind that task.
+        show = show || (running.active && running.task_id != notice.task);
+        return true;
+    });
+    if (show)
+        s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest, l10n::Get(l10n::StringId::TransferQueued),
+            l10n::Get(l10n::StringId::TransferQueuedDetail), {}, {}, 5000);
+}
+
 // Ctrl+V: the system clipboard.
 void PasteIntoCurrent(AppState& s) {
     app::Tab* tab = ActiveTab(s);
+    if (tab && IsVfsFolder(tab->current_path)) {
+        // Inside an archive: the clipboard's files are added to it (7z / zip / tar).
+        VfsPasteInto(s, tab->current_path);
+        return;
+    }
     if (IsDeviceTab(tab)) {
         // A phone folder: files or another phone's items go in as a Pulse
         // task (Explorer's engine, Pulse's progress and conflict dialog).
@@ -133,38 +307,15 @@ void PasteIntoCurrent(AppState& s) {
     if (!tab || tab->current_path.empty() || fs::IsVirtualPath(tab->current_path) || tab->net_readonly ||
         app::IsUncServerRoot(tab->current_path))
         return;
-    ops::ClipboardData cb;
-    const bool clipboard_files = ops::ReadClipboard(cb);
-    // Virtual files (Remote Desktop, a zip, Outlook): see #109.
-    const bool shell_files = !clipboard_files && ops::ClipboardHasShellFiles();
-    std::vector<std::wstring> shell_ids;
-    bool shell_cut = false;
-    if (shell_files && ops::ReadClipboardShellItems(shell_ids, shell_cut)) {
-        // A phone's items: a Pulse task like any paste, selected on arrival.
-        uint64_t task = 0;
-        if (SubmitDeviceTransfer(s, std::move(shell_ids), tab->current_path, shell_cut, &task)) {
-            ArmArrivalSelection(s, nullptr, task, 0);
-            return;
-        }
+    const auto targets = TreeTransferDestinationsForTab(*tab);
+    // A locked clipboard or a provider rendering CF_HDROP must not hold both
+    // main windows on their one UI thread. Keep the OLE-only path on its STA.
+    if (IsClipboardFormatAvailable(CF_HDROP)) {
+        StartFileClipboardPaste(s, *tab, targets);
+        return;
     }
-    if (clipboard_files) {
-        ops::OpRequest req;
-        req.type = cb.cut ? ops::OpType::Move : ops::OpType::Copy;
-        req.dest_dir = tab->current_path;
-        for (auto& p : cb.paths) req.sources.push_back(fs::NormalizePath(p));
-        uint64_t task = 0;
-        if (SubmitWithConflictResolution(s, std::move(req), &task)) {
-            ArmArrivalSelection(s, nullptr, task, 0);
-            if (cb.cut) TrackCutClipboard(s, cb);
-        }
-    } else if (shell_files) {
-        // Virtual files (a zip's, an attachment): the shell writes them with
-        // no task to follow. The shell host runs the drop so a long copy
-        // never holds this thread; in process only if it is not there.
-        ArmArrivalSelection(s, nullptr, 0, 8000);
-        if (!s.ops.RunShellVerb({ClipboardPath(tab->current_path)}, L"paste", true, s.hwnd))
-            ops::PasteShellClipboard(tab->current_path);
-    }
+    CancelFileClipboardPaste(s);
+    if (ops::ClipboardHasShellFiles()) PasteShellFileFormats(s, targets);
 }
 
 ui::ConfirmDialogSpec BuildRecycleDeleteConfirm(const std::vector<std::wstring>& paths) {
@@ -225,6 +376,12 @@ void DeleteSelected(AppState& s, bool permanent) {
     const app::SelectionCaps caps = SelectionCapsOf(s);
     if (caps.kind == app::SelectionKind::NetworkPlaces) {
         UnpinSelectedNetworks(s);
+        return;
+    }
+    if (caps.kind == app::SelectionKind::Vfs) {
+        // Out of the archive itself (confirmed; one undo).
+        if (caps.del) VfsDeleteSelection(s);
+        else ShowVfsReadOnlyNotice(s);
         return;
     }
     if (!caps.del) {
@@ -582,6 +739,12 @@ void CopySelectionToClipboard(AppState& s, bool move_intent) {
     if (!tab || !tab->snapshot || IsRecycleTab(tab)) return;
     // A drive or a share is not copied as a whole by Ctrl+C / Ctrl+X.
     const app::SelectionCaps caps = SelectionCapsOf(s);
+    if (caps.kind == app::SelectionKind::Vfs) {
+        // Archive items: extracted to a staging folder first (a Pulse task),
+        // then put on the clipboard. Cutting out of an archive is not offered.
+        if (!move_intent) VfsCopySelection(s);
+        return;
+    }
     if (!(move_intent ? caps.cut : caps.copy)) return;
     if (caps.kind == app::SelectionKind::Device) {
         // Phone items: the shell's own data object for them, owned by Pulse
@@ -648,11 +811,11 @@ bool EnsureOperationWindow(AppState& s) {
     operation_callbacks.cancel = [hwnd] {
         if (AppState* state = GetAppState(hwnd)) state->ops.CancelCurrent();
     };
-    operation_callbacks.pause = [hwnd] {
-        if (AppState* state = GetAppState(hwnd)) state->ops.PauseCurrent();
+    operation_callbacks.pause_task = [hwnd](uint64_t task) {
+        if (AppState* state = GetAppState(hwnd)) state->ops.PauseTask(task);
     };
-    operation_callbacks.resume = [hwnd] {
-        if (AppState* state = GetAppState(hwnd)) state->ops.ResumeCurrent();
+    operation_callbacks.resume_task = [hwnd](uint64_t task) {
+        if (AppState* state = GetAppState(hwnd)) state->ops.ResumeTask(task);
     };
     operation_callbacks.retry_authorization = [hwnd](uint64_t task_id) {
         if (AppState* state = GetAppState(hwnd)) state->ops.ResolveAuthorization(task_id, true);
@@ -675,6 +838,12 @@ bool EnsureOperationWindow(AppState& s) {
     };
     operation_callbacks.open_folder = [hwnd](const std::wstring& folder) {
         if (AppState* state = GetAppState(hwnd)) NavigateTo(*state, folder);
+    };
+    operation_callbacks.open_native_folder = [hwnd](const std::wstring& folder) {
+        if (AppState* state = GetAppState(hwnd)) OpenNativePermissionFolder(*state, folder);
+    };
+    operation_callbacks.task_action = [hwnd](uint64_t task_id, const std::string& action) {
+        if (AppState* state = GetAppState(hwnd)) state->ops.InvokeExternalTaskAction(task_id, action);
     };
     operation_callbacks.locate_results = [hwnd](uint64_t task_id) {
         if (AppState* state = GetAppState(hwnd)) LocateOperationResults(*state, task_id);
@@ -702,12 +871,27 @@ bool EnsureOperationWindow(AppState& s) {
     operation_callbacks.skip_current = [hwnd](uint64_t task, uint64_t token) {
         if (AppState* state = GetAppState(hwnd)) state->ops.SkipCurrentItem(task, token);
     };
-    operation_callbacks.dismiss = [hwnd] {
+    operation_callbacks.dismiss_task = [hwnd](uint64_t task) {
         if (AppState* state = GetAppState(hwnd)) {
             state->operationHistoryTaskId = 0;
-            state->operationDismissedTaskId = state->ops.Status().task_id;
+            state->operationDismissedTaskId = task;
             state->operationPinnedByUser = false;
+            // Closing a picked task's card: the card belongs to the presented
+            // task again, which was already shown, so it does not pop up anew.
+            if (std::exchange(state->operationSelectedTaskId, 0) == task) {
+                state->operationUiTaskId = state->ops.CaptureUiSnapshot(false).status.task_id;
+                state->operationAutoShown = true;
+            }
         }
+    };
+    operation_callbacks.select_task = [hwnd](uint64_t task) {
+        AppState* state = GetAppState(hwnd);
+        if (!state || !task) return;
+        state->operationSelectedTaskId = task;
+        state->operationUiTaskId = task;
+        state->operationPinnedByUser = true;
+        state->operationDismissedTaskId = 0;
+        UpdateOperationWindow(*state, false);
     };
     // The card shrinks into the status pill and grows back out of it.
     operation_callbacks.status_anchor = [hwnd]() -> std::optional<POINT> {
@@ -747,21 +931,43 @@ static void HideOperationWindow(AppState& s) {
 }
 
 static void ShowOperationWindow(AppState& s, const ops::OpStatus& status, bool activate) {
-    const bool created = !s.operationWindow;
     if (!EnsureOperationWindow(s)) return;
-    if (created) {
-        s.operationWindow->Update(status);
+    s.operationAutoShown = true;
+    s.operationWindow->Update(status);
+    if (status.started_tick == 0)
         s.operationWindow->SetTaskStart(s.operationUiTaskId, s.operationStartedAt);
-    }
     s.operationWindow->SetAutoClose(!s.operationPinnedByUser || status.active);
     s.operationWindow->Show(activate);
 }
 
+void DeferOperationAutoShow(AppState& s) {
+    const auto now = std::chrono::steady_clock::now();
+    s.operationAutoShowFrom = now;
+    if (AppState* ui = GetAppState(s.ops.UiWindow()); ui && ui != &s)
+        ui->operationAutoShowFrom = now;
+}
+
+static void RememberOperationFailure(AppState& s, uint64_t task) {
+    s.operationFailureNotified.insert(task);
+    // Finished notifications are drained once; bound replay suppression to the
+    // latest 64 task identities, beyond the 16-entry operation history cache.
+    while (s.operationFailureNotified.size() > 64)
+        s.operationFailureNotified.erase(std::min_element(s.operationFailureNotified.begin(), s.operationFailureNotified.end()));
+}
+
 void MoveOperationUi(AppState& from, AppState& to) {
+    for (const auto task : from.operationFailureNotified) RememberOperationFailure(to, task);
     if (&from == &to || !to.hwnd) return;
     to.operationUiTaskId = from.operationUiTaskId;
     to.operationDismissedTaskId = from.operationDismissedTaskId;
     to.conflictUiToken = from.conflictUiToken;
+    to.pendingFileConflict = std::move(from.pendingFileConflict);
+    if (to.pendingFileConflict && !to.pendingFileConflict->Reparent(to.hwnd)) {
+        to.pendingFileConflict.reset();
+        to.conflictUiToken = 0;
+        PostMessageW(to.hwnd, WM_OPS_NOTIFY, 0, 0);
+    }
+    from.conflictUiToken = 0;
     to.lockPromptTaskId = from.lockPromptTaskId;
     to.operationAutoShown = from.operationAutoShown;
     to.operationPinnedByUser = from.operationPinnedByUser;
@@ -860,8 +1066,59 @@ std::vector<ui::FluentMenuItem> BuildOperationHistoryMenu(AppState& s, const std
     return items;
 }
 
+// Several operations run at once (ops lanes): the pill lists each with its own
+// pause / resume and cancel; details open the one the operation window follows.
+static void ShowRunningOperationsMenu(AppState& s, const std::vector<ops::OpStatus>& running, uint64_t shown_task) {
+    std::vector<ui::FluentMenuItem> items;
+    ui::FluentMenuItem heading;
+    heading.text = l10n::Get(l10n::StringId::OpRunningNow); heading.heading = true;
+    items.push_back(std::move(heading));
+    for (size_t i = 0; i < running.size(); ++i) {
+        const auto& status = running[i];
+        const int base = 1000 + static_cast<int>(i) * 3;
+        const bool paused = status.phase == ops::OpPhase::Paused || status.pause_requested;
+        ui::FluentMenuItem row;
+        row.text = status.summary.empty() ? status.source_label : status.summary;
+        if (row.text.empty()) row.text = l10n::Get(l10n::StringId::OpDetails);
+        if (status.percent >= 0.0f) row.shortcut = std::to_wstring(static_cast<int>(status.percent)) + L"%";
+        row.tooltip = ClipboardPath(status.destination_dir);
+        ui::FluentMenuItem pause;
+        pause.command = base; pause.text = l10n::Get(paused ? l10n::StringId::OpResume : l10n::StringId::OpPause);
+        pause.enabled = status.can_pause;
+        row.children.push_back(std::move(pause));
+        ui::FluentMenuItem cancel;
+        cancel.command = base + 1; cancel.text = l10n::Get(l10n::StringId::Cancel);
+        row.children.push_back(std::move(cancel));
+        ui::FluentMenuItem details;
+        details.command = base + 2; details.text = l10n::Get(l10n::StringId::OpDetails);
+        details.enabled = status.task_id == shown_task;
+        row.children.push_back(std::move(details));
+        items.push_back(std::move(row));
+    }
+    POINT point{}; GetCursorPos(&point);
+    const int command = s.menu->TrackPopup(point, std::move(items));
+    if (command < 1000) return;
+    const auto index = static_cast<size_t>((command - 1000) / 3);
+    if (index >= running.size()) return;
+    const auto& selected = running[index];
+    switch ((command - 1000) % 3) {
+    case 0:
+        if (selected.phase == ops::OpPhase::Paused || selected.pause_requested) s.ops.ResumeTask(selected.task_id);
+        else s.ops.PauseTask(selected.task_id);
+        break;
+    case 1: s.ops.CancelTask(selected.task_id); break;
+    default: PinAndShowOperationWindow(s); break;
+    }
+}
+
 void HandleOperationStatusAction(AppState& s, int action) {
     const auto current = s.ops.Status();
+    if (action > 2 && current.active && s.menu) {
+        if (const auto running = s.ops.ActiveStatuses(); running.size() > 1) {
+            ShowRunningOperationsMenu(s, running, current.task_id);
+            return;
+        }
+    }
     if (action == 2) {
         if (current.active && current.can_pause) {
             if (current.pause_requested || current.phase == ops::OpPhase::Paused) s.ops.ResumeCurrent();
@@ -961,10 +1218,12 @@ static size_t SubmitBatchRename(AppState& s, const std::vector<std::wstring>& pa
     ui::BatchRenameDialogOptions options;
     if (preset) options.preset = *preset;
     size_t renamed = 0;
-    // The assistant's connection and model (ids shown and sent as listed).
-    if (AiAgentConnected()) {
+    options.ai_enabled = AiAssistantEnabled(s);
+    // Keep the entry visible when enabled but not yet connected.
+    if (options.ai_enabled && AiAgentConnected()) {
         options.ai_model = AiChatModelId(s);
-        options.ai_start = [](const std::string& body, std::wstring& error) -> std::shared_ptr<ui::BatchRenameAiTask> {
+        options.ai_start = [&s](const std::string& body, std::wstring& error) -> std::shared_ptr<ui::BatchRenameAiTask> {
+            if (!AiAssistantEnabled(s)) { error = l10n::Get(l10n::StringId::BrAiNoConn); return nullptr; }
             std::wstring key;
             if (!app::ai::LoadModelKey(key)) { error = l10n::Get(l10n::StringId::BrAiNoConn); return nullptr; }
             app::ai::ModelEndpoint endpoint;
@@ -1078,6 +1337,30 @@ size_t ShowBatchRenameWith(AppState& s, const std::vector<std::wstring>& paths, 
     return SubmitBatchRename(s, paths, select_in, &preset);
 }
 
+void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished) {
+    if (finished.success || !finished.task_id) return;
+    if (AppState* ui = GetAppState(s.ops.UiWindow()); ui && ui != &s) {
+        NoteOperationFinishedFailure(*ui, finished);
+        return;
+    }
+    const auto status = finished.final_status ? finished.final_status : s.ops.QueryTask(finished.task_id);
+    if (!status || status->active || status->phase != ops::OpPhase::Failed ||
+        s.ops.Status().task_id == finished.task_id || s.operationFailureNotified.contains(finished.task_id) ||
+        s.operationDismissedTaskId == finished.task_id || s.lockPromptTaskId == finished.task_id) return;
+    if (status->last_error == l10n::Get(l10n::StringId::Canceled) ||
+        ErrorIs(status->last_error, L"已取消", L"Canceled") ||
+        (status->external && status->external_outcome == ops::ExternalOutcome::Cancelled) ||
+        AiAssistantOwnsTask(finished.task_id)) return;
+    auto title = l10n::StringId::Operation;
+    if (status->type == ops::OpType::CreateFolder) title = l10n::StringId::CannotCreateFolder;
+    else if (status->type == ops::OpType::CreateTextFile) title = l10n::StringId::CannotCreateFile;
+    else if (status->type == ops::OpType::Rename || status->type == ops::OpType::BatchRename)
+        title = l10n::StringId::CannotRename;
+    RememberOperationFailure(s, finished.task_id);
+    s.notification_toast.ShowError(s.hwnd, l10n::Get(title), status->last_error.empty()
+        ? l10n::Get(l10n::StringId::OperationFailedMessage) : l10n::ServiceErrorText(status->last_error));
+}
+
 void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     // A notification queued for the previous operations window (M4c) goes on
     // to the window that shows operations now.
@@ -1086,7 +1369,24 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         return;
     }
 
-    const auto history = s.ops.HistoryProgress();
+    const auto snap = s.ops.CaptureUiSnapshot(false);
+    if (allow_conflict_dialog) {
+        const auto conflict = s.ops.PendingConflict();
+        if (!conflict) {
+            s.pendingFileConflict.reset();
+            s.conflictUiToken = 0;
+        } else if (conflict->token != s.conflictUiToken) {
+            s.pendingFileConflict.reset();
+            s.conflictUiToken = conflict->token;
+            auto& ops = s.ops;
+            s.pendingFileConflict = ui::PresentFileConflict(s.hwnd, *conflict, s.darkMode, s.accentColor,
+                [&ops, token = conflict->token](ui::ConflictDialogResult answer) {
+                    ops.ResolveConflict(token, answer.choice, answer.apply_to_all);
+                });
+            if (!s.pendingFileConflict) ops.ResolveConflict(conflict->token, ops::ConflictChoice::Cancel, false);
+        }
+    }
+    const auto& history = snap.history_progress;
     if (history.completed_sequence != s.undoHistoryNotified) {
         s.undoHistoryNotified = history.completed_sequence;
         if (history.completed_steps > 0 || !history.completed_success) {
@@ -1094,9 +1394,9 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
             swprintf_s(title, l10n::Get(history.completed_redo ? l10n::StringId::HistoryRedoneSteps :
                 l10n::StringId::HistoryUndoneSteps).c_str(), static_cast<unsigned>(history.completed_steps));
             std::vector<ui::SnackAction> actions;
-            if (!history.completed_redo && s.ops.CanRedo())
+            if (!history.completed_redo && snap.can_redo)
                 actions.push_back({l10n::Get(l10n::StringId::HistoryRedo), WM_HISTORY_REDO});
-            if (history.completed_redo && s.ops.CanUndo())
+            if (history.completed_redo && snap.can_undo)
                 actions.push_back({l10n::Get(l10n::StringId::SnackUndo), WM_UNDO_DELETE});
             s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Undo, title,
                 history.completed_success ? L"" : l10n::Get(l10n::StringId::HistoryStopped), std::move(actions));
@@ -1104,21 +1404,84 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     }
     // Built on first show (EnsureOperationWindow): most windows never need one.
     const auto now = std::chrono::steady_clock::now();
-    const ops::OpStatus status = s.ops.Status();
+    ops::OpStatus status = snap.status;
+    // A task picked in the card's strip stays in the card while it runs,
+    // unless the presented one needs the person (Windows asking for consent).
+    if (s.operationSelectedTaskId && s.operationSelectedTaskId != status.task_id) {
+        const auto picked = s.ops.QueryTask(s.operationSelectedTaskId);
+        if (!picked || !picked->active) {
+            // It ended: the card goes on with the presented task, in place.
+            s.operationSelectedTaskId = 0;
+            if (OperationWindowVisible(s) && status.active) s.operationUiTaskId = status.task_id;
+        } else if (status.authorization == ops::AuthorizationState::None) {
+            status = *picked;
+        } else {
+            s.operationSelectedTaskId = 0;
+        }
+    }
+    if (!status.active && status.phase == ops::OpPhase::Failed &&
+        s.operationFailureNotified.contains(status.task_id)) {
+        HideOperationWindow(s);
+        return;
+    }
     if (!s.appPrefs.status_hints_learned && (status.task_id != 0 || history.has_entries)) {
         s.appPrefs.status_hints_learned = true;
-        s.appPrefs.Save();
+        s.appPrefs.SaveAsync();
+    }
+    // A plugin task that finished with a result: say what it made (HTML 已解压到), once per task
+    // across the windows sharing this core, with 打开文件夹 and 撤销.
+    static uint64_t task_result_shown = 0;
+    if (!status.active && status.external && status.external_outcome == ops::ExternalOutcome::Completed &&
+        !status.external_result.empty() && status.task_id != task_result_shown && s.hwnd) {
+        task_result_shown = status.task_id;
+        std::vector<ui::SnackAction> actions;
+        if (!status.external_result_path.empty()) {
+            s.taskResultPath = status.external_result_path;
+            actions.push_back({l10n::Get(l10n::StringId::OpenFolder), WM_TASK_RESULT_OPEN});
+        }
+        if (s.ops.CanUndo()) actions.push_back({l10n::Get(l10n::StringId::SnackUndo), WM_UNDO_DELETE});
+        s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Undo, status.external_result, status.external_detail,
+                                       std::move(actions), s.ops.CanUndo() ? L"Ctrl+Z" : L"");
     }
 
     if (s.operationHistoryTaskId && !status.active) return;
     if (status.active) s.operationHistoryTaskId = 0;
-    if (status.active && status.task_id != s.operationUiTaskId) {
+    const bool tracked_retry = s.operationWindow && s.operationWindow->TracksRetry(status.task_id);
+    // Consent for a parallel inline creation belongs to UAC, not to the
+    // transfer details window. Keep its existing active task and pin intact.
+    if (status.active && status.authorization != ops::AuthorizationState::None &&
+        (status.type == ops::OpType::CreateFolder || status.type == ops::OpType::CreateTextFile) &&
+        s.operationUiTaskId && status.task_id != s.operationUiTaskId && OperationWindowVisible(s)) {
+        if (const auto shown = s.ops.QueryTask(s.operationUiTaskId); shown && shown->active) {
+            s.operationWindow->Update(*shown);
+            return;
+        }
+    }
+    // Another task became the presented one while the card is open (a lane
+    // started or ended beside it). Still running: the card stays on the task
+    // the person watches and the strip lists the rest. Finished cleanly while
+    // others run: the card goes on with the next one in place instead of closing.
+    if (status.task_id != 0 && s.operationUiTaskId && status.task_id != s.operationUiTaskId && !tracked_retry &&
+        s.operationWindow && s.operationWindow->CanFollowNextTask() &&
+        status.authorization == ops::AuthorizationState::None) {
+        if (const auto shown = s.ops.QueryTask(s.operationUiTaskId); shown && shown->active) {
+            status = *shown;
+        } else if (status.active && shown && shown->phase == ops::OpPhase::Completed && shown->failed_items == 0) {
+            s.operationUiTaskId = status.task_id;
+            s.operationAutoShown = true;
+        }
+    }
+    if (status.task_id != 0 && status.task_id != s.operationUiTaskId && !tracked_retry) {
         s.operationUiTaskId = status.task_id;
         s.operationAutoShown = false;
         s.operationPinnedByUser = false;
         s.operationStartedAt = now;
         s.operationAutoShowFrom = now;
         s.operationFinishedAt = {};
+        if (status.authorization == ops::AuthorizationState::None &&
+            (status.active || status.phase == ops::OpPhase::Completed)) {
+            HideOperationWindow(s);
+        }
     }
 
     // Creation stays in the list (including inline rename after completion).
@@ -1129,17 +1492,13 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         HideOperationWindow(s);
         return;
     }
-    if (s.operationWindow) s.operationWindow->Update(status);
-
-    if (allow_conflict_dialog) {
-        if (const auto conflict = s.ops.PendingConflict();
-            conflict && conflict->token != s.conflictUiToken) {
-            s.conflictUiToken = conflict->token;
-            const ui::ConflictDialogResult result = ui::ShowFileConflictDialog(
-                s.hwnd, *conflict, s.darkMode, s.accentColor);
-            s.ops.ResolveConflict(conflict->token, result.choice, result.apply_to_all);
-        }
+    if (s.operationWindow) {
+        s.operationWindow->Update(status);
+        // Everything else running or queued, listed under the shown task.
+        s.operationWindow->SetOtherTasks(status.active || s.operationWindow->CanFollowNextTask()
+            ? s.ops.ActiveStatuses(true) : std::vector<ops::OpStatus>{});
     }
+
 
     // A failure inside the assistant's task: the panel asks instead.
     if (!status.active && status.phase == ops::OpPhase::Failed && status.task_id != 0 &&
@@ -1190,7 +1549,7 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
                                 status.type == ops::OpType::CreateTextFile;
         const bool emptying = status.type == ops::OpType::EmptyRecycle;
         const auto delay = emptying ? std::chrono::milliseconds(400) : kOperationAutoShowDelay;
-        const bool nearly_done = !emptying && status.percent >= 90.0f;
+        const bool nearly_done = ui::TransferNearDoneSuppressesAutoShow(status);
         // A modal prompt (for example an archive password or the write confirmation) must stay
         // above progress, and the delay restarts after it so the window does not pop up in the
         // short gap between two prompts.
@@ -1207,14 +1566,15 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     if (s.operationPinnedByUser) return;
 
     if (status.phase == ops::OpPhase::Completed) {
-        // The live window closes immediately on success; retain completion time only.
+        // The live window owns its success hold and close; retain completion time only.
         if (s.operationFinishedAt.time_since_epoch().count() == 0)
             s.operationFinishedAt = now;
     } else if (status.phase == ops::OpPhase::Failed) {
         // The ops notification shows the locked-item prompt; a timer tick
         // that sees the failure first must not open the failure window.
         if (locked_failure) return;
-        if (ErrorIs(status.last_error, L"已取消", L"Canceled")) {
+        if (ErrorIs(status.last_error, L"已取消", L"Canceled") ||
+            (status.external && status.external_outcome == ops::ExternalOutcome::Cancelled)) {
             HideOperationWindow(s);
             return;
         }
@@ -1253,11 +1613,49 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
             } else {
                 message = l10n::Get(l10n::StringId::OperationFailedMessage);
             }
+            RememberOperationFailure(s, status.task_id);
             s.notification_toast.ShowError(s.hwnd, title, std::move(message));
             return;
         }
         if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, true);
     }
+}
+
+void ShowOpenFailures(AppState& s) {
+    static bool showing = false;   // a burst queued while one is up waits for it
+    if (showing) return;
+    showing = true;
+    for (int round = 0; round < 8; ++round) {
+        auto failures = s.ops.TakeOpenFailures();
+        if (failures.empty()) break;
+        const auto& first = failures.front();
+        ui::ConfirmDialogSpec spec;
+        spec.title = first.title;
+        while (!spec.title.empty() && (spec.title.back() == L'\u3002' || spec.title.back() == L'.'))
+            spec.title.pop_back();
+        spec.message = first.detail;
+        size_t total = 0;
+        for (const auto& failure : failures) {
+            if (failure.path.empty()) continue;
+            if (spec.items.size() < 6) spec.items.push_back(failure.path);
+            ++total;
+        }
+        if (total > spec.items.size()) spec.items_total = total;
+        spec.tone = ui::ConfirmTone::Warning;
+        if (first.error == ERROR_ACCESS_DENIED)
+            spec.note = l10n::Get(l10n::StringId::OpenFailedAccessDeniedNote).c_str();
+        const bool offer = failures.size() == 1 && first.offer_open_with;
+        if (offer) {
+            spec.confirm_text = l10n::Get(l10n::StringId::OpenFailedOpenWith).c_str();
+            spec.cancel_text = l10n::Get(l10n::StringId::Close).c_str();
+        } else {
+            spec.single_button = true;
+            spec.confirm_text = l10n::Get(l10n::StringId::Close).c_str();
+        }
+        const ui::ConfirmChoice choice = ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor);
+        if (offer && choice == ui::ConfirmChoice::Confirm) s.ops.ExecuteVerb(first.path, L"openas");
+    }
+    showing = false;
 }
 
 } // namespace pulse

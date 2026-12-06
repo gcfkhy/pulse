@@ -3,6 +3,7 @@
 #include "../fs/fs_snapshot.h"
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 

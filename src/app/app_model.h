@@ -12,6 +12,7 @@
 #include "entry_order_hold.h"
 #include "entry_sort.h"
 #include "create_rename_intent.h"
+#include "inline_rename_selection.h"
 #include "pane_header_animation.h"
 #include "details_tree.h"
 #include "../index/content_result_store.h"
@@ -59,6 +60,12 @@ struct Tab {
     std::unordered_set<int> selected;
     float scroll_y = 0.0f;
     float scroll_x = 0.0f;
+    // 滚动到最后一项之后: where a drag passing over this pane found the list
+    // (-1 = untouched) and in which folder. Moving on without dropping here
+    // glides it back (TickDropScrollReturn); a drop here keeps the place.
+    float drop_scroll_home = -1.0f;
+    std::wstring drop_scroll_home_path;
+    bool drop_scroll_returning = false;
     ui::ViewMode view_mode = ui::ViewMode::Details;
     // Icon size the header's icon button and the first Ctrl+wheel step out of
     // Details return to (session only; ui::IsZoomIconMode values).
@@ -74,6 +81,7 @@ struct Tab {
     bool wall = false;
     uint64_t view_generation = 1;
     std::vector<CreateRenameIntent> create_rename_intents;
+    InlineRenameSelection inline_rename_selection;
     ui::SortColumn sort_column = ui::SortColumn::Name;
     ui::SortDirection sort_direction = ui::SortDirection::Asc;
     // "Group by" (app::GroupBy value) for current_path. Views that draw group
@@ -138,6 +146,7 @@ struct Tab {
     // Transient UI state.
     bool loading = false;
     uint64_t pending_generation = 0;
+    uint64_t interactive_permission_generation = 0;
     uint64_t applied_generation = 0;
     fs::SnapshotPtr snapshot;
     std::wstring snapshot_path;
@@ -154,10 +163,10 @@ struct Tab {
     std::wstring pending_selection_key_focus_name;
     uint64_t pending_selection_revision = UINT64_MAX;
     bool pending_ensure_selection_visible = false;
-    // File Explorer order hold (#13): change patches and non-explicit
-    // refreshes keep rows in place until F5, a new sort or reopening.
-    bool refresh_keeps_order = false;      // the pending refresh merges into the shown order
-    bool order_held = false;               // rows may be out of sort order
+    // Background refresh bookkeeping for rename/selection reconciliation.
+    // Both notifications and full refreshes now obey the active sort order.
+    bool refresh_keeps_order = false;      // retain pending rename reconciliation
+    bool order_held = false;               // legacy explicit-refresh reveal marker
     std::vector<EntryRename> held_renames; // Pulse renames not yet seen by a refresh
     // Size order (#58): fingerprint of the folder totals the rows were sorted
     // with, and when they last moved for new totals (GetTickCount64).
@@ -460,11 +469,14 @@ void SetDupPaneDecorator(PaneDecorator decorator);
 // by InstallMediaColumns (media_columns_ui.cpp), so tests link without it.
 using MediaPaneDecorator = void (*)(const Tab& tab, ui::PaneViewModel& out);
 void SetMediaPaneDecorator(MediaPaneDecorator decorator);
+// Extension columns and badges (extension_columns_ui.cpp), after the media decorator.
+void SetExtensionPaneDecorator(MediaPaneDecorator decorator);
 
 // One window tab = one working layout (pane count, split ratios, each column).
 struct LayoutTab {
     std::unique_ptr<ExplorerOpenTransaction> explorer_transaction;
     std::wstring title; // empty = derive from the focused folder
+    std::wstring workspace_root; // non-empty while bound to a sidebar workspace (#638)
     uint32_t marker_rgb = 0;
     bool pinned = false;
     int tab_group = 0;
@@ -564,6 +576,8 @@ struct SidebarEntry {
     int count = 0;
     std::wstring path;
     bool is_drive = false;
+    uint8_t drive_type = 0;
+    bool drive_locked = false;
     float used_ratio = 0.0f;
     uint64_t free_bytes = ~uint64_t{0};  // drives: bytes left (all ones = unknown)
     uint64_t total_bytes = 0;            // drives: capacity (0 = unknown)
@@ -601,6 +615,8 @@ inline constexpr uint32_t kDefaultQuickAccessHiddenMask =
 std::wstring BuiltinQuickAccessKey(int builtin);
 // The BuiltinQuickAccess value of a key, or -1 for pins and unknown names.
 int BuiltinQuickAccessFromKey(const std::wstring& key);
+bool IsBuiltinQuickAccessFolder(int builtin);
+std::wstring ResolveBuiltinQuickAccessFolder(int builtin);
 
 // Sidebar sections. The ids are stable: the collapse/hide bitmasks stored in the
 // session are indexed by them, and the user may reorder the groups by dragging.
@@ -644,6 +660,7 @@ struct SidebarModel {
 };
 
 SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle = nullptr);
+std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recycle);
 // Blocking volume queries: call only on a background worker.
 void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives);
 

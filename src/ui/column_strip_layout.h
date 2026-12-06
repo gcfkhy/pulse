@@ -3,6 +3,7 @@
 
 #include <d2d1.h>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace pulse::ui {

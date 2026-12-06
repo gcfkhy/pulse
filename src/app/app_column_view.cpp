@@ -1,10 +1,12 @@
 #include "app_internal.h"
 #include "app_column_view.h"
+#include "../common/path_utils.h"
 #include "../ui/column_strip_layout.h"
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <optional>
 
 namespace pulse {
 

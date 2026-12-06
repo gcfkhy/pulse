@@ -1,5 +1,6 @@
 #include "column_view_model.h"
 #include "app_model.h"
+#include "../common/path_utils.h"
 
 namespace pulse::app {
 

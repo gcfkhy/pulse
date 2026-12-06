@@ -1,6 +1,8 @@
 #include "name_pattern.h"
 // app_model.cpp
 #include "app_model.h"
+#include "extensions/vfs_path.h"
+#include "../common/navigation_known_folders.h"
 #include "git_status.h"
 #include "cloud_roots.h"
 #include "../fs/device_source.h"
@@ -21,6 +23,7 @@
 #include "../common/text_format.h"
 #include "../fs/drive_label.h"
 #include "../fs/drive_kind.h"
+#include "../fs/bitlocker_volume.h"
 #include "../ui/drive_capacity.h"
 #include "../ops/clipboard.h"
 #include "../ops/source_listing.h"
@@ -369,7 +372,8 @@ void Tab::SelectRange(int from, int to, const ui::PaneViewModel* view) {
             if (group_index < groups->size() && (*groups)[group_index].collapsed) continue;
         }
         const int source = view ? view->SourceIndex(row) : row;
-        if (EntryVisible(source)) selected.insert(source);
+        if (EntryVisible(source) && !(TreeEntries() && tree->IsPlaceholder(static_cast<size_t>(source))))
+            selected.insert(source);
     }
     selected_index = selected.contains(to) ? to : -1;
     if (selection_anchor < 0) selection_anchor = from;
@@ -987,17 +991,36 @@ static std::wstring DisplayPath(const std::wstring& path) {
 // ---------------------------------------------------------------------------
 // Sidebar model
 // ---------------------------------------------------------------------------
-static SidebarEntry MakeKnownEntry(REFKNOWNFOLDERID fid, const wchar_t* glyph, const wchar_t* fallback,
+static const KNOWNFOLDERID* BuiltinQuickAccessFolderId(int builtin) {
+    switch (static_cast<BuiltinQuickAccess>(builtin)) {
+    case BuiltinQuickAccess::Desktop: return &FOLDERID_Desktop;
+    case BuiltinQuickAccess::Downloads: return &FOLDERID_Downloads;
+    case BuiltinQuickAccess::Documents: return &FOLDERID_Documents;
+    case BuiltinQuickAccess::Pictures: return &FOLDERID_Pictures;
+    case BuiltinQuickAccess::Music: return &FOLDERID_Music;
+    case BuiltinQuickAccess::Videos: return &FOLDERID_Videos;
+    default: return nullptr;
+    }
+}
+
+bool IsBuiltinQuickAccessFolder(int builtin) {
+    return BuiltinQuickAccessFolderId(builtin) != nullptr;
+}
+
+std::wstring ResolveBuiltinQuickAccessFolder(int builtin) {
+    const auto* id = BuiltinQuickAccessFolderId(builtin);
+    return id ? fs::NormalizePath(known_folders::CurrentPath(*id)) : std::wstring{};
+}
+
+static SidebarEntry MakeKnownEntry(std::wstring path, const wchar_t* glyph, const wchar_t* fallback,
                                    D2D1_COLOR_F color, const wchar_t* override_name = nullptr) {
     SidebarEntry e;
     e.glyph = glyph;
     e.fallback = fallback;
     e.color = color;
-    PWSTR path = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(fid, 0, nullptr, &path)) && path) {
-        e.path = fs::NormalizePath(path);
+    if (!path.empty()) {
+        e.path = std::move(path);
         e.label = override_name ? override_name : TabTitle(e.path);
-        CoTaskMemFree(path);
     } else {
         e.label = fallback;
     }
@@ -1164,8 +1187,11 @@ void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives) {
         entry.free_bytes = ~uint64_t{0};
         entry.total_bytes = 0;
         entry.danger = false;
-        if (!GetDiskFreeSpaceExW(entry.path.c_str(), &free_bytes, &total_bytes, nullptr))
+        entry.drive_locked = false;
+        if (!GetDiskFreeSpaceExW(entry.path.c_str(), &free_bytes, &total_bytes, nullptr)) {
+            entry.drive_locked = fs::IsBitLockerLockedError(GetLastError());
             continue;
+        }
         const uint64_t total = total_bytes.QuadPart;
         const uint64_t free = std::min(free_bytes.QuadPart, total_bytes.QuadPart);
         entry.detail = ui::DriveSidebarDetail(free, total);
@@ -1179,6 +1205,76 @@ void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives) {
     if (changed) SetThreadErrorMode(old_mode, nullptr);
 }
 
+std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recycle) {
+    std::vector<SidebarEntry> entries;
+    SidebarEntry recent;
+    recent.glyph = L"\xE823";
+    recent.fallback = L"Recent";
+    recent.color = ui::HexColor(0x60A5FA);
+    recent.label = l10n::Get(l10n::StringId::Recent);
+    recent.path = MakeRecentPath();
+    recent.builtin = static_cast<int>(BuiltinQuickAccess::Recent);
+    entries.push_back(std::move(recent));
+    SidebarEntry desktop = MakeKnownEntry(ResolveBuiltinQuickAccessFolder(static_cast<int>(BuiltinQuickAccess::Desktop)),
+        L"\xE7F4", L"Desktop",
+        ui::HexColor(0x38BDF8), l10n::Get(l10n::StringId::Desktop).c_str());
+    desktop.badge = l10n::Get(l10n::StringId::Desktop);
+    desktop.badge_rgb = 0x0078D4;
+    desktop.builtin = static_cast<int>(BuiltinQuickAccess::Desktop);
+    entries.push_back(std::move(desktop));
+    // Explorer shows the localized name ("下载"), not the folder name on disk.
+    SidebarEntry downloads = MakeKnownEntry(ResolveBuiltinQuickAccessFolder(static_cast<int>(BuiltinQuickAccess::Downloads)),
+        L"\xE896", L"Downloads",
+        ui::HexColor(0xC084FC), l10n::Get(l10n::StringId::Downloads).c_str());
+    downloads.builtin = static_cast<int>(BuiltinQuickAccess::Downloads);
+    entries.push_back(std::move(downloads));
+    // The library folders Explorer lists next to them, in Explorer's order.
+    // Documents and Music start hidden (kDefaultQuickAccessHiddenMask); a
+    // folder the profile does not have is left out, section menu included.
+    const struct {
+        const wchar_t* glyph;
+        const wchar_t* fallback;
+        uint32_t rgb;
+        l10n::StringId label;
+        BuiltinQuickAccess builtin;
+    } libraries[] = {
+        // Documents: \xE7C3 (Page), not the file glyph, so the sidebar gives it
+        // its color document icon (FluentSvgIdForGlyph).
+        {L"\xE7C3", L"Docs", 0x60A5FA, l10n::StringId::PickerDocuments,
+         BuiltinQuickAccess::Documents},
+        {L"\xE91B", L"Pics", 0x34D399, l10n::StringId::PickerPictures,
+         BuiltinQuickAccess::Pictures},
+        {L"\xE8D6", L"Music", 0xF472B6, l10n::StringId::Music,
+         BuiltinQuickAccess::Music},
+        {L"\xE714", L"Video", 0xF59E0B, l10n::StringId::Videos,
+         BuiltinQuickAccess::Videos},
+    };
+    for (const auto& library : libraries) {
+        SidebarEntry entry = MakeKnownEntry(ResolveBuiltinQuickAccessFolder(static_cast<int>(library.builtin)),
+            library.glyph, library.fallback,
+            ui::HexColor(library.rgb), l10n::Get(library.label).c_str());
+        if (entry.path.empty()) continue;
+        entry.builtin = static_cast<int>(library.builtin);
+        entries.push_back(std::move(entry));
+    }
+    SidebarEntry recycle_bin;
+    recycle_bin.glyph = L"\xE75C";
+    recycle_bin.fallback = L"Bin";
+    recycle_bin.color = ui::HexColor(0x94A3B8);
+    recycle_bin.label = l10n::Get(l10n::StringId::RecycleBin);
+    recycle_bin.path = MakeRecyclePath();
+    recycle_bin.builtin = static_cast<int>(BuiltinQuickAccess::RecycleBin);
+    if (recycle && recycle->valid) {
+        wchar_t occupancy[96]{};
+        swprintf_s(occupancy, l10n::Get(l10n::StringId::RecycleOccupancyFormat).c_str(),
+                   std::to_wstring(recycle->items).c_str(),
+                   pulse::format::ByteSize(recycle->bytes).c_str());
+        recycle_bin.detail = occupancy;
+    }
+    entries.push_back(std::move(recycle_bin));
+    return entries;
+}
+
 SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle) {
     SidebarModel m;
     // Starred items lead their own section, next to (not inside) quick access.
@@ -1190,60 +1286,15 @@ SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle) {
     starred.path = MakeStarredPath();
     starred.expandable = true;
     m.starred.push_back(std::move(starred));
-    SidebarEntry recent;
-    recent.glyph = L"\xE823";
-    recent.fallback = L"Recent";
-    recent.color = ui::HexColor(0x60A5FA);
-    recent.label = l10n::Get(l10n::StringId::Recent);
-    recent.path = MakeRecentPath();
-    recent.builtin = static_cast<int>(BuiltinQuickAccess::Recent);
-    m.quick_access.push_back(std::move(recent));
-    SidebarEntry desktop = MakeKnownEntry(FOLDERID_Desktop, L"\xE7F4", L"Desktop",
-        ui::HexColor(0x38BDF8), l10n::Get(l10n::StringId::Desktop).c_str());
-    desktop.badge = l10n::Get(l10n::StringId::Desktop);
-    desktop.badge_rgb = 0x0078D4;
-    desktop.builtin = static_cast<int>(BuiltinQuickAccess::Desktop);
-    m.quick_access.push_back(std::move(desktop));
-    // Explorer shows the localized name ("下载"), not the folder name on disk.
-    SidebarEntry downloads = MakeKnownEntry(FOLDERID_Downloads, L"\xE896", L"Downloads",
-        ui::HexColor(0xC084FC), l10n::Get(l10n::StringId::Downloads).c_str());
-    downloads.builtin = static_cast<int>(BuiltinQuickAccess::Downloads);
-    m.quick_access.push_back(std::move(downloads));
-    // The library folders Explorer lists next to them, in Explorer's order.
-    // Documents and Music start hidden (kDefaultQuickAccessHiddenMask); a
-    // folder the profile does not have is left out, section menu included.
-    const struct {
-        REFKNOWNFOLDERID id;
-        const wchar_t* glyph;
-        const wchar_t* fallback;
-        uint32_t rgb;
-        l10n::StringId label;
-        BuiltinQuickAccess builtin;
-    } libraries[] = {
-        // Documents: \xE7C3 (Page), not the file glyph, so the sidebar gives it
-        // its color document icon (FluentSvgIdForGlyph).
-        {FOLDERID_Documents, L"\xE7C3", L"Docs", 0x60A5FA, l10n::StringId::PickerDocuments,
-         BuiltinQuickAccess::Documents},
-        {FOLDERID_Pictures, L"\xE91B", L"Pics", 0x34D399, l10n::StringId::PickerPictures,
-         BuiltinQuickAccess::Pictures},
-        {FOLDERID_Music, L"\xE8D6", L"Music", 0xF472B6, l10n::StringId::Music,
-         BuiltinQuickAccess::Music},
-        {FOLDERID_Videos, L"\xE714", L"Video", 0xF59E0B, l10n::StringId::Videos,
-         BuiltinQuickAccess::Videos},
-    };
-    for (const auto& library : libraries) {
-        SidebarEntry entry = MakeKnownEntry(library.id, library.glyph, library.fallback,
-            ui::HexColor(library.rgb), l10n::Get(library.label).c_str());
-        if (entry.path.empty()) continue;
-        entry.builtin = static_cast<int>(library.builtin);
-        m.quick_access.push_back(std::move(entry));
-    }
+    m.quick_access = BuildBuiltinQuickAccess(recycle);
     // OneDrive leads its own section: one row per signed-in account, the way
     // Explorer lists them. The known folder only resolves for the primary
     // account, so it stays as the fallback when the registry has nothing.
     m.cloud = BuildOneDriveEntries();
     if (m.cloud.empty()) {
-        SidebarEntry onedrive = MakeKnownEntry(FOLDERID_OneDrive, L"\xE753", L"OneDrive",
+        SidebarEntry onedrive = MakeKnownEntry(
+            fs::NormalizePath(known_folders::CurrentPath(FOLDERID_OneDrive, KF_FLAG_DEFAULT)),
+            L"\xE753", L"OneDrive",
             ui::HexColor(0x2B88D8), L"OneDrive");
         if (!onedrive.path.empty()) m.cloud.push_back(std::move(onedrive));
     }
@@ -1263,21 +1314,6 @@ SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle) {
         }
     }
     AppendOtherCloudEntries(m.cloud);
-    SidebarEntry recycle_bin;
-    recycle_bin.glyph = L"\xE75C";
-    recycle_bin.fallback = L"Bin";
-    recycle_bin.color = ui::HexColor(0x94A3B8);
-    recycle_bin.label = l10n::Get(l10n::StringId::RecycleBin);
-    recycle_bin.path = MakeRecyclePath();
-    recycle_bin.builtin = static_cast<int>(BuiltinQuickAccess::RecycleBin);
-    if (recycle && recycle->valid) {
-        wchar_t occupancy[96]{};
-        swprintf_s(occupancy, l10n::Get(l10n::StringId::RecycleOccupancyFormat).c_str(),
-                   std::to_wstring(recycle->items).c_str(),
-                   pulse::format::ByteSize(recycle->bytes).c_str());
-        recycle_bin.detail = occupancy;
-    }
-    m.quick_access.push_back(std::move(recycle_bin));
 
     static const uint32_t kDrivePalette[] = { 0x60A5FA, 0x34D399, 0xFBBF24, 0xC084FC };
     DWORD drives = GetLogicalDrives();
@@ -1294,6 +1330,7 @@ SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle) {
         e.fallback = L"Drive";
         e.path = fs::NormalizePath(std::wstring(root));
         e.is_drive = true;
+        e.drive_type = static_cast<uint8_t>(GetDriveTypeW(root));
         e.color = ui::HexColor(kDrivePalette[m.drives.size() % 4]);
         m.drives.push_back(std::move(e));
     }
@@ -1356,7 +1393,14 @@ static std::wstring SelectionText(const Tab& tab) {
         return {};
     wchar_t buf[64]{};
     swprintf_s(buf, l10n::Get(l10n::StringId::SelectedCountFormat).c_str(), count);
-    return buf;
+    std::wstring text(buf);
+    if (!tab.current_path.empty() && !fs::IsVirtualPath(tab.current_path) && !tab.content_results) {
+        uint64_t bytes = 0;
+        int files = 0;
+        tab.SelectionSizeSummary(&bytes, &files, nullptr);
+        if (files > 0) text += L"  \u00B7  " + format::ByteSize(bytes);
+    }
+    return text;
 }
 
 static ui::SidebarGroup ConvertGroup(const std::wstring& header, const std::vector<SidebarEntry>& src,
@@ -1731,11 +1775,13 @@ void CollectFilterMatches(const Tab& tab, const PlacesCatalog* places, std::vect
 namespace {
 PaneDecorator g_dup_decorator = nullptr;
 MediaPaneDecorator g_media_decorator = nullptr;
+MediaPaneDecorator g_extension_decorator = nullptr;
 void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const PlacesCatalog* places);
 } // namespace
 
 void SetDupPaneDecorator(PaneDecorator decorator) { g_dup_decorator = decorator; }
 void SetMediaPaneDecorator(MediaPaneDecorator decorator) { g_media_decorator = decorator; }
+void SetExtensionPaneDecorator(MediaPaneDecorator decorator) { g_extension_decorator = decorator; }
 
 void FillPaneViewModel(ui::PaneViewModel& out, const Pane& pane, const PlacesCatalog* places) {
     out.banner_action_labels[0].clear();
@@ -1745,9 +1791,13 @@ void FillPaneViewModel(ui::PaneViewModel& out, const Pane& pane, const PlacesCat
     out.dup_empty_title.clear();
     out.media_columns = 0;
     out.media_cell = nullptr;
+    out.extension_columns.clear();
+    out.extension_cell = nullptr;
+    out.extension_badge = nullptr;
     FillPaneViewModelBody(out, pane, places);
     const Tab* tab = pane.ActiveTab();
     if (g_media_decorator && tab) g_media_decorator(*tab, out);
+    if (g_extension_decorator && tab) g_extension_decorator(*tab, out);
     // A media column order without those columns on screen (switched off,
     // another folder) sorts by name (SortEntries); show it as such.
     if (!out.media_columns && out.sort_column >= ui::SortColumn::MediaTaken) out.sort_column = ui::SortColumn::Name;
@@ -1779,7 +1829,9 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
     ParsePulsePath(tab->current_path, &virtual_kind, nullptr);
     out.can_go_up = virtual_kind == L"recycle" || virtual_kind == L"device"
         ? true
-        : (fs::IsVirtualPath(tab->current_path) ? tab->CanGoBack() : !tab->current_path.empty());
+        : (virtual_kind == L"vfs"
+            ? (extensions::vfs::ParentVfsPath(tab->current_path).has_value() || tab->CanGoBack())
+            : (fs::IsVirtualPath(tab->current_path) ? tab->CanGoBack() : !tab->current_path.empty()));
     out.is_file_system = !tab->current_path.empty() && !fs::IsVirtualPath(tab->current_path);
     out.cloud_status_column = out.is_file_system && IsUnderCloudFilesRoot(tab->current_path);
     out.can_create = out.is_file_system && !tab->net_readonly && !IsUncServerRoot(tab->current_path);
@@ -1836,8 +1888,8 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
     out.search_snippets = tab->search_snippets;
     out.recent_filter = tab->recent_filter;
     out.recent_total = out.is_recent && places ? places->recent_items.size() : 0;
-    // Phones: the breadcrumb splits the pulse:device: path (此电脑 › 手机 › …).
-    if (virtual_kind == L"device") out.path = tab->current_path;
+    // Phones & VFS: the breadcrumb splits the pulse:device: / pulse:vfs: path.
+    if (virtual_kind == L"device" || virtual_kind == L"vfs") out.path = tab->current_path;
     if (virtual_kind == L"recycle") {
         out.path = MakeRecyclePath();
         out.date_column_label = l10n::Get(l10n::StringId::ColumnDeleted);
@@ -2459,6 +2511,7 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
                 header.label = group->name;
                 header.path = MakeStarredGroupPath(group->id);
                 header.indent = 1;
+                header.starred_child = true;
                 header.icon_glyph = L"\xE8F1";
                 header.fallback_text = L"Grp";
                 header.icon_color = ui::HexColor(0xFBBF24);
@@ -2528,6 +2581,13 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
     drives.icon_glyph = L"\xE977";        // this PC
     drives.navigable = true;             // the title opens This PC (#80)
     nets.icon_glyph = L"\xE968";          // network
+    // The narrow rail titles each section with a short word that fits 48dip.
+    workspaces.rail_header = l10n::Get(l10n::StringId::SidebarRailWorkspaces);
+    access.rail_header = l10n::Get(l10n::StringId::SidebarRailQuickAccess);
+    savedSearches.rail_header = l10n::Get(l10n::StringId::SidebarRailSavedSearches);
+    drives.rail_header = l10n::Get(l10n::StringId::SidebarRailDrives);
+    tags.rail_header = l10n::Get(l10n::StringId::SidebarRailTags);
+    nets.rail_header = l10n::Get(l10n::StringId::SidebarRailNetworks);
 
     tags.header = l10n::Get(l10n::StringId::SidebarTags);
     tags.add_action = ui::SidebarAddAction::CreateTag;

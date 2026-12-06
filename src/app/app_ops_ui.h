@@ -11,6 +11,15 @@ namespace pulse { struct DeletePreflight; }
 namespace pulse {
 bool SubmitWithConflictResolution(AppState& s, ops::OpRequest request, uint64_t* task_id = nullptr);
 void PasteIntoCurrent(AppState& s);
+inline constexpr UINT_PTR kFileClipboardPasteTimer = 0xD312;
+void PollFileClipboardPaste(AppState& s);
+void CancelFileClipboardPaste(AppState& s);
+// A transfer the user just started (paste, drop) that is still waiting after
+// kQueuedTransferNoticeMs behind another running task gets one "queued" snack,
+// so a silent queue does not invite a second paste. Called on WM_OPS_NOTIFY.
+inline constexpr ULONGLONG kQueuedTransferNoticeMs = 400;
+void WatchQueuedTransfer(AppState& s, uint64_t task);
+void NoteQueuedTransfers(AppState& s);
 void DeleteSelected(AppState& s, bool permanent);
 void PollDeletePreflight(AppState& s);
 void CancelDeletePreflight(AppState& s);
@@ -26,6 +35,8 @@ void NoteBatchRenameFinished(AppState& s, const ops::FinishedTask& done);
 // WM_RECYCLE_REFUSED: offers to delete for good what a recycle left because
 // the Recycle Bin would not keep it, as DeletePaths asks before a delete.
 void OfferPermanentDeleteForRefused(AppState& s);
+// The result snack's 打开文件夹: the folder a plugin task produced, or the folder holding its file.
+void OpenTaskResult(AppState& s);
 // Confirmation shown before Delete moves items to the Recycle Bin (opt-in setting).
 ui::ConfirmDialogSpec BuildRecycleDeleteConfirm(const std::vector<std::wstring>& paths);
 void RestoreSelected(AppState& s);
@@ -49,6 +60,11 @@ void HandleOperationStatusAction(AppState& s, int action);
 void HandleOperationHistoryAction(AppState& s, uint64_t task_id, int action);
 std::vector<ui::FluentMenuItem> BuildOperationHistoryMenu(AppState& s, const std::vector<ops::OpStatus>& history);
 void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog);
+void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished);
+void DeferOperationAutoShow(AppState& s);
+// WM_OPEN_FAILED: what the open thread could not open, in a Pulse dialog
+// (a file whose default app failed also gets "open with another app").
+void ShowOpenFailures(AppState& s);
 // Makes `to` the window that shows file operations (multi-window M4c, plan
 // §8.1): ops notifications and shell dialogs go to it, and the progress
 // window's state moves along, shown there without focus if it was showing.

@@ -1,3 +1,4 @@
+#include "../common/runtime_log.h"
 #include "extensions/native/settings_pages_host.h"
 #include "extension_store_ui.h"
 #include "extensions/native/previews_adapter.h"
@@ -15,6 +16,7 @@
 #include "folder_alias.h"
 #include "app_wall_hint.h"
 #include "app_internal.h"
+#include "button_press_hover.h"
 #include "workspace_sidebar.h"
 #include "media_props.h"
 #include "media_rating.h"
@@ -103,6 +105,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_set>
+#include "extensions/statusbar_registry.h"
 
 using namespace pulse;
 
@@ -285,9 +288,9 @@ void SyncVisibleWatches(AppState& s) {
     s.watches.Sync(paths, [&core, service](const std::wstring& path, bool overflow, std::vector<fs::DirNotifyEvent> events) {
         std::lock_guard<std::mutex> lock(core.notify_mu);
         const bool first = core.notify_queue.empty();
-        app::QueueDirNotify(core.notify_queue, path, overflow, std::move(events));
+        app::QueueDirNotify(core.notify_queue, path, overflow, std::move(events), GetCurrentProcessId());
         // The tick drains the whole queue, so one wake per batch is enough.
-        if (first) PostMessageW(service, WM_UI_KICK, 0, 0);
+        if (first && !core.notify_queue.empty()) PostMessageW(service, WM_UI_KICK, 0, 0);
     });
 }
 
@@ -415,6 +418,7 @@ std::wstring ResolveOpenFolderPath(std::wstring path, bool reveal) {
                path[path.size() - 2] != L':') path.pop_back();
     }
     const DWORD attrs = LaunchArgumentAttributes(path);
+    if (reveal && attrs == INVALID_FILE_ATTRIBUTES) return {};
     if (attrs != INVALID_FILE_ATTRIBUTES &&
         (reveal || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)) {
         path = fs::ParentPath(path);
@@ -455,12 +459,18 @@ void OpenFolderInNewTab(AppState& s, const std::wstring& raw, bool reveal) {
     // Back from the tray with "open the default location" at startup: an
     // explicit folder starts over on its own, as launching with it would.
     if (!path.empty() && !IsWindowVisible(s.hwnd) && TakeFreshStart(s)) StartFreshAt(s, path);
-    RevealWindow(s);
+    // A restore can paint synchronously. Prepare the reveal selection first.
+    if (!reveal) RevealWindow(s);
     if (!path.empty() && !ActivateExistingFolderTab(s, path)) NewTab(s, path);
     else InvalidateRect(s.hwnd, nullptr, FALSE);
     // A file (Pulse as a file's default app, a launcher's "open containing
     // folder") shows up selected instead of silently opening its folder (#40).
     if (!path.empty()) SelectLaunchedFile(s, raw, reveal);
+    if (reveal) {
+        s.compositor.ForceFullFrame();
+        RevealWindow(s);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
 }
 
 void PostWorkerResult(AppState& s, app::WorkResult res) {
@@ -575,6 +585,7 @@ void RememberPath(AppState& s, const std::wstring& path) {
 
 void RecordRecentOpen(AppState& s, const std::wstring& path,
                              app::PlaceItemKind kind) {
+    if (!s.appPrefs.recent_items_enabled) return;
     s.places.RecordRecent(path, kind);
 }
 // Drag spring-loading: how far the 800 ms rest on the folder row under the
@@ -693,6 +704,14 @@ void FillPaneViewModelForState(AppState& s, ui::PaneViewModel& out, const app::P
 }
 
 void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
+    auto slot_phase_started = GetTickCount64();
+    const auto slot_phase = [&](uint64_t phase) {
+        const auto now = GetTickCount64();
+        const auto elapsed = now - slot_phase_started;
+        slot_phase_started = now;
+        if (elapsed >= 10)
+            diagnostics::runtime::Event("build_vm_slot_slow", {{"phase", phase}, {"elapsed_ms", elapsed}});
+    };
     FillPaneLayoutControls(s, vm);
     D2D1_RECT_F content = s.renderer.ContentRect(
         static_cast<float>(s.compositor.Width()), static_cast<float>(s.compositor.Height()));
@@ -730,9 +749,11 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_dialog_jump_auto = s.appPrefs.dialog_jump_auto;
             vm.settings_picker_show_recent = s.appPrefs.picker_show_recent;
             vm.settings_picker_recent_excludes = s.appPrefs.picker_recent_excludes;
+            vm.settings_dialog_adaptive_legacy = s.appPrefs.dialog_adaptive_legacy;
             vm.settings_jump_history = s.appPrefs.jump_history;
             vm.settings_jump_history_empty = s.core.jumpHistory->Size() == 0;
             vm.settings_global_search_apps = s.appPrefs.global_search_apps;
+            vm.settings_global_search_apps_first = s.appPrefs.global_search_apps_first;
             vm.settings_global_search_capturing = s.settings.global_search_hotkey_capturing();
             vm.settings_global_search_hotkey = s.settings.GlobalSearchHotkeyText();
             vm.settings_global_search_error = s.settings.global_search_error();
@@ -775,6 +796,40 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                 const auto& packs = s.settings.Packs();
                 vm.settings_pack_updates = int(!packs.update_version.empty()) + int(!packs.images_update_version.empty()) +
                                            int(!packs.raw_update_version.empty());
+            }
+            if (vm.settings_page == ui::kSettingsPageNativeExtensions) {
+                extensions::native::BindSettingsPagesPath(s.hwnd, rest);
+                vm.native_settings_title = extensions::native::FocusedSettingsTitle(s.hwnd);
+                if (!vm.native_settings_title.empty()) {
+                    // The page heads itself like the package's store detail page: its tile, publisher and chips.
+                    const auto focused = extensions::native::FocusedSettings(s.hwnd);
+                    auto& h = vm.native_settings_header;
+                    h.present = true;
+                    h.name = vm.native_settings_title;
+                    h.tab = focused.mode;
+                    h.scroll = extensions::native::FocusedSettingsHeaderScroll(s.hwnd);
+                    h.has_menu_tab = focused.has_menu;
+                    h.active_plugin_tab = focused.active_plugin_tab;
+                    h.status_kind = focused.status_kind;
+                    h.status_text = focused.status_text;
+                    for (size_t k = 1; k < focused.plugin_tabs.size(); ++k) {
+                        h.extra_tabs.push_back(focused.plugin_tabs[k].title);
+                    }
+                    ui::WindowViewModel store_vm;
+                    FillExtensionStoreView(s, store_vm);
+                    for (const auto& item : store_vm.settings_store_view.items) {
+                        if (item.id != focused.package_id) continue;
+                        h.summary = item.summary;
+                        h.version = item.version + (item.size.empty() ? std::wstring{} : L" · " + item.size);
+                        h.icon = item.icon;
+                        h.icon_color = item.icon_color;
+                        h.custom_icon = item.custom_icon;
+                        h.has_about_tab = true;
+                        h.official = item.official;
+                        h.enabled = item.enabled;
+                        break;
+                    }
+                }
             }
             if (vm.settings_page == 8) {
                 FillExtensionStoreView(s, vm);
@@ -1114,6 +1169,7 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_items.clear();
             vm.settings_items.reserve(s.ctxMenuPrefs.seen.size() + app::kBuiltinMenuItemCount);
             for (const auto& seen : s.ctxMenuPrefs.seen) {
+                if (seen.tree_node) continue;
                 ui::SettingsRowView row;
                 row.key = seen.key;
                 // Pulse's own compress row is stored in Simplified; shell rows
@@ -1281,13 +1337,14 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             const float r = 16.0f * s.scale;
             const float cx = view.vertical ? (sp.hit_rect.left + sp.hit_rect.right) * 0.5f
                                            : (sp.parent_bounds.left + sp.parent_bounds.right) * 0.5f;
-            const float cy = view.vertical ? sp.parent_bounds.top + 29.0f * s.scale
+            const float cy = view.vertical ? sp.parent_bounds.top + 20.0f * s.scale
                                            : (sp.hit_rect.top + sp.hit_rect.bottom) * 0.5f;
             view.swap_rect = D2D1::RectF(cx - r, cy - r, cx + r, cy + r);
         }
         vm.splitters.push_back(view);
         s.splitterNodes.push_back(sp.node);
     }
+    slot_phase(70);
     for (size_t i = 0; i < laid.size(); ++i) {
         ui::PaneSlotView slot;
         slot.rect = laid[i].second;
@@ -1305,18 +1362,25 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                 slot.pane.hide_header = HidePaneHeaderForLayout(s, slot.pane, tab);
                 if (slot.focused) vm.pane.hide_header = slot.pane.hide_header;
                 FillChangePane(s, *tab, slot.pane, slot.rect);
+                slot_phase(71);
                 FillGitPane(s, *tab, slot.pane);
-                FillSyncPane(s, *tab, slot.pane);   // SVN marks (outside Git) and OneDrive states
+                slot_phase(72);
+                FillSyncPane(s, *tab, slot.pane);
+                slot_phase(73);   // SVN marks (outside Git) and OneDrive states
                 const float wall_scroll_before = slot.pane.scroll_y;
                 s.renderer.ReconcileWallAnchor(slot.pane, slot.rect);
+                slot_phase(74);
                 if (slot.focused && s.scrollAnimating)
                     s.scrollTargetY += slot.pane.scroll_y - wall_scroll_before;
                 tab->scroll_y = slot.pane.scroll_y;
                 if (slot.focused) vm.pane.scroll_y = slot.pane.scroll_y;
                 if (slot.focused) {
                     vm.pane.git_marks = slot.pane.git_marks;
+                    vm.pane.git_mark_lookup = slot.pane.git_mark_lookup;
+                    vm.pane.git_plain_terms = slot.pane.git_plain_terms;
+                    vm.pane.git_dir_count_lookup = slot.pane.git_dir_count_lookup;
                     vm.pane.onedrive_status = slot.pane.onedrive_status;
-                    AppendGitStatusText(*tab, vm.status.status_text);
+                    AppendGitStatusText(s, *tab, vm.status.git_text);
                     AppendSvnStatusText(s, *tab, vm.status.status_text);
                 }
                 for (const auto& cutPath : s.cutPaths) {
@@ -1332,6 +1396,15 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             if (static_cast<int>(i) == s.hoverPaneIndex) slot.pane.hover_index = s.hoverRow;
             // Hover shots stage the row on "the focused pane" (-1).
             else if (s.shot.active && s.hoverPaneIndex < 0 && slot.focused) slot.pane.hover_index = s.hoverRow;
+            // Keep hover-only row actions stable through capture/reentry.
+            // The press identity still guards against a replaced pane/tab/view.
+            const auto& press = s.buttonPress;
+            if (press.active && app::IsHoverRowAction(press.hit.region) &&
+                press.hit.pane_index == static_cast<int>(i) && press.context.pane == p) {
+                if (const auto* active = p->ActiveTab(); active && press.context.tab == active &&
+                    press.context.generation == active->view_generation)
+                    slot.pane.hover_index = press.hit.index;
+            }
             if (s.stripResizing && static_cast<int>(i) == s.stripResizePane)
                 slot.pane.column_strip.resize_column = s.stripResizeColumn;
             if (s.stripHScrolling && static_cast<int>(i) == s.stripResizePane)
@@ -1360,8 +1433,27 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
         }
         vm.pane_slots.push_back(std::move(slot));
     }
+    if (!vm.settings_open && vm.pane_slots.size() >= 2) {
+        size_t focused_slot = 0;
+        for (size_t i = 0; i < vm.pane_slots.size(); ++i)
+            if (vm.pane_slots[i].focused) { focused_slot = i; break; }
+        using I = l10n::StringId;
+        if (vm.pane_slots.size() == 2) {
+            const bool horizontal_split = (vm.splitters.size() == 1 && !vm.splitters[0].vertical) ||
+                (s.window_tabs.Active() && s.window_tabs.Active()->layout == app::LayoutPreset::TwoHorizontal);
+            vm.status.active_pane_label = l10n::Get(horizontal_split
+                ? (focused_slot == 0 ? I::AiCtlPaneTop : I::AiCtlPaneBottom)
+                : (focused_slot == 0 ? I::AiCtlPaneLeft : I::AiCtlPaneRight));
+        } else {
+            std::wstring label = l10n::Get(I::AiCtlPaneN);
+            const size_t pos = label.find(L"{n}");
+            if (pos != std::wstring::npos) label.replace(pos, 3, std::to_wstring(focused_slot + 1));
+            vm.status.active_pane_label = std::move(label);
+        }
+    }
     s.renderer.PruneWallViews(vm.pane_slots);
     FillPaneHeaderVisibility(vm, s.renderer.Embedded());
+    slot_phase(75);
 }
 // ---------------------------------------------------------------------------
 // Details panel helpers: star shortcuts, byte/time formatting, size walk.
@@ -1901,29 +1993,47 @@ StatusHintAction CurrentStatusHintAction(AppState& s) {
 // probe_details=false: hit-test / input paths must not kick off selection
 // probes (or mutate detailsSelPath); paint owns those side effects.
 ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
+    app::ObserveTabMru(s.tabMru, s.window_tabs);  // Ctrl+Tab order follows every activation
+    s.renderer.SetRoundedCorners(s.appPrefs.ui_rounded);
+    auto vm_phase_started = GetTickCount64();
+    const auto vm_phase = [&](uint64_t phase) {
+        const auto now = GetTickCount64();
+        const auto elapsed = now - vm_phase_started;
+        vm_phase_started = now;
+        if (elapsed >= 20)
+            diagnostics::runtime::Event("build_vm_phase_slow", {{"phase", phase}, {"elapsed_ms", elapsed}});
+    };
     SyncTaskbarWindowTitle(s);
     if (!s.pane) return {};
+    // The open rename field follows its item when rows re-sort under it.
+    if (s.renameIndex >= 0) SyncRenameIndex(s, false);
     TickContentPackInstall(s);
     TickAiPackInstall(s);
     // A finished pack download repaints the window once; drop the cached
     // failed thumbnails so the newly supported files are decoded again.
     if (s.settings.TakeMediaPackResult()) {
         s.renderer.EvictThumbnails();
-        s.quickPreview.OnMediaPackInstalled();
+        s.quickPreview->OnMediaPackInstalled();
         s.detailsPreview.OnMediaPackInstalled();
+        for (auto& pinned : s.core.pinned_previews)
+            if (pinned) pinned->OnMediaPackInstalled();
     }
     if (s.settings.TakeImagePackResult()) {
         s.renderer.EvictThumbnails();
-        s.quickPreview.OnImagePackInstalled();
+        s.quickPreview->OnImagePackInstalled();
         s.detailsPreview.OnImagePackInstalled();
+        for (auto& pinned : s.core.pinned_previews)
+            if (pinned) pinned->OnImagePackInstalled();
     }
     const bool raw_installed = s.settings.TakeRawPackResult();
     if (raw_installed) {
         s.renderer.EvictThumbnails();
-        s.quickPreview.OnExtraPackInstalled();
+        s.quickPreview->OnExtraPackInstalled();
         s.detailsPreview.OnExtraPackInstalled();
+        for (auto& pinned : s.core.pinned_previews)
+            if (pinned) pinned->OnExtraPackInstalled();
     }
-    if (s.quickPreview.visible() || s.detailsPreview.visible()) {
+    if (s.quickPreview->visible() || s.detailsPreview.visible() || HasVisiblePinnedPreview(s.core)) {
         ui::MediaPackOffer offer, image_offer;
         s.settings.FillMediaPackOffer(offer);
         s.settings.FillImagePackOffer(image_offer);
@@ -1938,25 +2048,23 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
                 offer.progress = image_offer.progress = static_cast<float>(_wtoi(fake)) / 100.0f;
             }
         }
-        s.quickPreview.SetMediaPackOffer(offer);
-        s.detailsPreview.SetMediaPackOffer(offer);
-        s.quickPreview.SetImagePackOffer(image_offer);
-        s.detailsPreview.SetImagePackOffer(image_offer);
-        ui::CloudDownloadOffer cloud;
-        if (fs::IsCloudPlaceholder(s.quickPreview.item().attrs)) {
-            cloud.path = s.quickPreview.item().path;
-            cloud.percent = app::CloudDownloadPercent(cloud.path);
-            cloud.provider = app::CloudRootLabelFor(cloud.path);
-        }
-        s.quickPreview.SetCloudDownloadOffer(cloud);
-        cloud = {};
-        if (fs::IsCloudPlaceholder(s.detailsPreview.item().attrs)) {
-            cloud.path = s.detailsPreview.item().path;
-            cloud.percent = app::CloudDownloadPercent(cloud.path);
-            cloud.provider = app::CloudRootLabelFor(cloud.path);
-        }
-        s.detailsPreview.SetCloudDownloadOffer(cloud);
+        auto sync_offers = [&](ui::QuickPreviewWindow& target) {
+            target.SetMediaPackOffer(offer);
+            target.SetImagePackOffer(image_offer);
+            ui::CloudDownloadOffer cloud;
+            if (fs::IsCloudPlaceholder(target.item().attrs)) {
+                cloud.path = target.item().path;
+                cloud.percent = app::CloudDownloadPercent(cloud.path);
+                cloud.provider = app::CloudRootLabelFor(cloud.path);
+            }
+            target.SetCloudDownloadOffer(cloud);
+        };
+        sync_offers(*s.quickPreview);
+        sync_offers(s.detailsPreview);
+        for (auto& pinned : s.core.pinned_previews)
+            if (pinned && pinned->visible()) sync_offers(*pinned);
     }
+    vm_phase(1);
     UpdateFolderCompare(s);
     s.changes.visible_paths.clear();
     ForEachPane(s, [&](app::Pane& pane) {
@@ -1968,10 +2076,21 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     SyncColumnStrips(s);
     SyncDetailsTrees(s);
     UpdateWallHint(s);
+    vm_phase(2);
     ui::WindowViewModel vm = app::BuildWindowViewModel(*s.pane, s.sidebar,
         s.pane->focused, s.maximized, s.darkMode, &s.places, s.sidebarCollapsedMask,
         SidebarHiddenMaskWithBar(s), s.starredExpanded, &s.sidebarOrder,
         s.sidebarQuickAccessHiddenMask);
+    vm_phase(3);
+    if (s.renameIndex >= 0 && s.hwndRenameEdit && IsWindowVisible(s.hwndRenameEdit)) {
+        DWORD rename_from = 0, rename_to = 0;
+        SendMessageW(s.hwndRenameEdit, EM_GETSEL,
+                     reinterpret_cast<WPARAM>(&rename_from), reinterpret_cast<LPARAM>(&rename_to));
+        vm.selection_cut = rename_from != rename_to;
+        vm.selection_copy = rename_from != rename_to;
+        vm.paste_target = true;
+        vm.clipboard_files = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
+    }
     FillWorkspaceSidebarState(s, vm);
     if (const app::Tab* tab = ActiveTab(s)) {
         FillWallHint(*tab, vm.pane);  // photo wall suggestion
@@ -2001,26 +2120,39 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.show_pinned_tab_names = s.appPrefs.show_pinned_tab_names;
     vm.settings_list_smart_date = s.appPrefs.list_smart_date;
     vm.settings_list_zebra_rows = s.appPrefs.list_zebra_rows;
+    FillUiLayoutSettingsVm(s, vm);
     vm.settings_list_tree_sticky = s.appPrefs.list_tree_sticky;
+    vm.settings_list_scroll_past_end = s.appPrefs.list_scroll_past_end;
     vm.settings_menu_acrylic = s.appPrefs.menu_acrylic;
     vm.settings_list_size_bar = s.appPrefs.list_size_bar;
     vm.settings_list_tag_names = s.appPrefs.list_tag_name_color;
     vm.settings_list_selection_outline = s.appPrefs.list_selection_outline;
     vm.settings_list_thumbnail_badges = s.appPrefs.list_thumbnail_badges;
+    vm.settings_folder_card_style = s.appPrefs.folder_card_style;
+    vm.settings_folder_card_preset = s.appPrefs.folder_card_preset;
+    vm.settings_folder_card_photos = s.appPrefs.folder_card_photos;
+    vm.settings_folder_card_tags = s.appPrefs.folder_card_tags;
+    vm.settings_folder_card_fan = s.appPrefs.folder_card_fan;
+    vm.settings_folder_card_glass = s.appPrefs.folder_card_glass;
     vm.settings_media_columns = s.appPrefs.media_columns;
     vm.settings_mtime = app::MtimeHintFromPrefs(s.appPrefs);
     vm.settings_mtime.tree = s.appPrefs.list_mtime_tree;   // the switch shows the pref itself
     vm.settings_sync_onedrive = s.appPrefs.sync_onedrive;
     vm.settings_sync_svn = s.appPrefs.sync_svn;
+    vm.settings_double_click_interval_ms = s.appPrefs.double_click_interval_ms;
     vm.settings_single_click = s.appPrefs.single_click_open;
     vm.settings_name_highlight = s.appPrefs.name_highlight;
     vm.settings_hover_select = s.appPrefs.hover_select;
     vm.settings_item_checkboxes = s.appPrefs.item_checkboxes;
     vm.settings_vertical_tabs = s.appPrefs.vertical_tabs;
+    vm.tab_active_style = s.appPrefs.tab_active_style;
+    vm.window_active = !s.hwnd || s.shot.active || GetForegroundWindow() == s.hwnd;
     vm.tab_layout = s.appPrefs.tab_layout;
+    vm.tab_overflow_list = s.appPrefs.tab_overflow_list && s.appPrefs.tab_layout == 0;
     vm.tab_max_rows = s.appPrefs.tab_max_rows;
     vm.settings_lan_discovery = s.appPrefs.lan_discovery;
     vm.settings_network_recent = s.appPrefs.network_recent_enabled;
+    vm.settings_recent_items_enabled = s.appPrefs.recent_items_enabled;
     vm.settings_hidden_shares = s.appPrefs.show_hidden_shares;
     vm.settings_lan_cache_mode = s.appPrefs.lan_cache_mode;
     vm.settings_show_hints = s.appPrefs.show_hints;
@@ -2038,6 +2170,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_external_open = s.appPrefs.external_open;
     vm.settings_close_last_tab = s.appPrefs.close_window_with_last_tab;
     vm.settings_close_tab_double_click = s.appPrefs.close_tab_on_double_click;
+    vm.settings_sidebar_new_tab = s.appPrefs.sidebar_new_tab;
     vm.settings_confirm_delete = s.appPrefs.confirm_recycle_delete;
     vm.settings_home_folder = s.appPrefs.home_folder;
     vm.settings_text_render = s.appPrefs.text_render;
@@ -2046,6 +2179,8 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_surface_tone = s.appPrefs.surface_tone;
     vm.settings_surface_color = ui::SurfaceToneBase(s.appPrefs.surface_tone, s.appPrefs.surface_rgb);
     vm.sidebar_scroll = s.sidebarScroll;
+    vm.sidebar_favorites_scroll = s.sidebarFavoritesScroll;
+    vm.sidebar_favorites_scrollbar_dragging = s.scrollbarDragging && s.scrollbarFavorites;
     vm.sidebar_scrollbar_opacity = s.sidebarScrollbarFade.Opacity();
     vm.sidebar_scrollbar_expand = s.sidebarScrollbarFade.Expand();
     vm.settings_scrollbar_opacity = s.settingsScrollbarFade.Opacity();
@@ -2068,8 +2203,22 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.status.selection_text = std::wstring(count) + L"  \u00B7  " +
             (bytes ? pulse::format::ByteSize(*bytes, true) : l10n::Get(l10n::StringId::LoadingEllipsis));
     }
-    const bool history_has_entries = s.ops.HistoryProgress().has_entries;
-    ops::OpStatus st = s.ops.Status();
+    vm_phase(4);
+    const uint64_t ops_rev = s.ops.UiRevision();
+    if (!s.opsUiCache.valid || s.opsUiCache.revision != ops_rev) {
+        s.opsUiCache.snapshot = s.ops.CaptureUiSnapshot(false);
+        s.opsUiCache.revision = s.opsUiCache.snapshot.revision;
+        s.opsUiCache.include_rows = false;
+        s.opsUiCache.valid = true;
+    }
+    const auto& ops_snap = s.opsUiCache.snapshot;
+    vm.status.extension_items.clear();
+    for (const auto& item : ::pulse::extensions::statusbar::Registry::Instance().Visible()) {
+        vm.status.extension_items.push_back(ui::StatusExtensionItemView{
+            item.text, item.tooltip, item.icon, item.tone, item.clickable, item.handle});
+    }
+    const bool history_has_entries = ops_snap.history_progress.has_entries;
+    const ops::OpStatus& st = ops_snap.status;
     vm.status.task_id = st.task_id;
     const bool success_done = !st.active && st.phase == ops::OpPhase::Completed &&
         st.last_error.empty() && st.failed_items == 0;
@@ -2080,7 +2229,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.status.task_active = st.active;
         vm.status.task_failed = !st.last_error.empty();
         vm.status.task_paused = st.active && (st.phase == ops::OpPhase::Paused || st.pause_requested);
-        if (st.active) vm.status.task_queued = static_cast<uint32_t>(s.ops.QueuedTransferCount());
+        if (st.active) vm.status.task_queued = static_cast<uint32_t>(ops_snap.queued_transfers);
         if (vm.status.task_paused) {
             vm.status.task_text = l10n::Get(st.type == ops::OpType::Copy ? l10n::StringId::OpCopyPaused
                 : st.type == ops::OpType::Move ? l10n::StringId::OpMovePaused
@@ -2146,7 +2295,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         const auto region = static_cast<ui::HitTestResult::Region>(s.hoverRegion);
         if (HoverHintIsCommand(region) && !s.addressSearching && !s.filterEditing) {
             // Tooltips may carry extra lines; the status bar only has room for the first.
-            vm.status.hint_text = TooltipForHover(s);
+            vm.status.hint_text = path::FriendlyPathText(TooltipForHover(s));
             const size_t nl = vm.status.hint_text.find(L'\n');
             if (nl != std::wstring::npos) vm.status.hint_text.resize(nl);
         }
@@ -2167,6 +2316,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.status.hint_action_text.clear();
     }
     pulse::FillAiStatusVm(vm);   // the AI chip at the left end of the status bar
+    vm_phase(5);
     // 1B-2 overlays: cut rows, drag feedback, breadcrumb hover.
     if (!s.cutPaths.empty()) {
         app::Tab* tab = ActiveTab(s);
@@ -2327,6 +2477,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             dv.view_generation = tab->view_generation;
             dv.path = penetrated ? e.link_target
                                  : EntryFullPath(*tab, tab->selected_index);
+            FillGitDetails(s, *tab, dv);   // the Git section, inside a repository
             // 下载并预览 (C4b): only the entry itself; a shortcut's target is
             // not what the well would download.
             dv.cloud_online = !penetrated && !dv.is_dir && fs::IsCloudPlaceholder(e.attrs);
@@ -2475,6 +2626,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.drag_badge_x = s.dropBadgeX;
     vm.drag_badge_y = s.dropBadgeY;
     vm.drag_badge_move = s.dropBadgeMove && !s.dropBadge.empty();
+    vm.button_pressed = s.buttonPress.active && s.buttonPress.inside;
     vm.hover_region = s.hoverRegion;
     vm.hover_control_index = s.hoverControlIndex;
     vm.hover_sub_index = s.hoverSubIndex;
@@ -2495,6 +2647,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         }
     }
     vm.hover_pane_index = s.hoverPaneIndex;
+    vm.toolbar_hovered = s.toolbarHovered;
     vm.column_resize_pressed = s.columnResizing;
     if (s.columnHeaderDrag.active) {
         vm.column_drag_pane = s.columnHeaderDrag.pane;
@@ -2505,7 +2658,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.column_drag_grab_dx = s.columnHeaderDrag.grab_dx;
     }
     // No hover tips while a marquee owns the pointer.
-    vm.tooltip_text = s.listSelection.BandActive() ? std::wstring{} : s.tooltipText;
+    vm.tooltip_text = s.listSelection.BandActive() ? std::wstring{} : path::FriendlyPathText(s.tooltipText);
     if (s.teachTip >= 0) {
         using I = l10n::StringId;
         // Tip 1 (the staging tray) is retired: TeachTrigger never returns it.
@@ -2531,7 +2684,9 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm, static_cast<float>(s.compositor.Width()),
         static_cast<float>(s.compositor.Height())));
     vm.sidebar_scroll = s.sidebarScroll;
+    vm_phase(6);
     FillPaneSlots(s, vm);
+    vm_phase(7);
     {
         // File-list scrollbars: the hovered pane's (or the dragged, focused one's) expands.
         const bool dragging = s.scrollbarDragging && !s.scrollbarSidebar && !s.scrollbarSettings;
@@ -2609,6 +2764,10 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     s.renderer.SetToolbarPrefs(s.appPrefs.toolbar_new_primary, s.appPrefs.toolbar_last_new == 1,
                                static_cast<int>(vm.toolbar_pins.size() + vm.toolbar_apps.size()));
     s.renderer.SetToolbarApps(static_cast<int>(vm.toolbar_pins.size()), drop_mode, vm.toolbar_drop_label);
+    uint64_t hidden_pins = 0;
+    for (size_t k = 0; k < vm.toolbar_pins.size() && k < 64; ++k)
+        if (!vm.toolbar_pins[k].visible) hidden_pins |= uint64_t{1} << k;
+    s.renderer.SetToolbarHiddenPins(hidden_pins);
     uint64_t separators = app::ToolbarSeparatorMask(s.appPrefs.toolbar_tools);
     // The apps' own separators (bit: before the app after the marked one).
     const size_t app_from = vm.toolbar_pins.size();
@@ -2622,6 +2781,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
                                              : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
     extensions::native::SyncSettingsPagesHost(s, vm);
+    vm_phase(8);
     return vm;
 }
 
@@ -2700,6 +2860,8 @@ std::wstring TooltipForHover(AppState& s) {
     case R::ThemeToggle: return text(I::TooltipToggleTheme);
     case R::StatusBarAi: return text(I::AiChipTip);   // Pulse 助手  Ctrl+J
     case R::WindowManageButton: return text(I::WindowManage);
+    case R::TitleLayoutButton: return text(I::TitleBtnLayoutTip);
+    case R::TitleAiButton: return text(I::AiChipTip);
     case R::SettingsButton: return text(I::Settings);
     case R::SettingsFind: return text(I::SettingsFind);
     case R::SettingsNav: {
@@ -2725,6 +2887,8 @@ std::wstring TooltipForHover(AppState& s) {
             ? I::TooltipClearBackground : I::TooltipChooseBackground);
     case R::SettingsDensity: return text(I::SettingsRowHeight);
     case R::SettingsFolderSort: return text(I::SettingsFolderSort);
+    case R::SettingsFolderLook: return text(I::FolderCardLook);
+    case R::SettingsFolderGlass: return text(I::FolderCardGlass);
     case R::SettingsStartupOpen: return text(I::SettingsStartupOpen);
     case R::SettingsNotifyIcon: return text(I::SettingsNotifyIcon);
     case R::SettingsNewTabOpen: return text(I::SettingsNewTabOpen);
@@ -2901,6 +3065,13 @@ std::wstring TooltipForHover(AppState& s) {
         default: return L"";
         }
     case R::DetailsSecurityChange: return text(I::SystemAttributes);
+    case R::StatusBarGit: return text(s.appPrefs.git_plain_terms ? I::GitBranchMenuTipPlain : I::GitBranchMenuTipGit);
+    case R::StatusBarExtension: {
+        const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible();
+        if (s.hoverControlIndex < 0 || static_cast<size_t>(s.hoverControlIndex) >= items.size()) return L"";
+        const auto& item = items[static_cast<size_t>(s.hoverControlIndex)];
+        return item.tooltip.empty() ? item.text : item.tooltip;
+    }
     case R::RowStar: return text(s.appPrefs.show_hints ? I::TipxStar : I::Star);
     case R::RowNewTab: return text(s.appPrefs.show_hints ? I::TipxRowNewTab : I::OpenNewTab);
     case R::RowMore: return text(I::MoreActions);
@@ -2932,9 +3103,10 @@ std::wstring TooltipForHover(AppState& s) {
     case R::SidebarHeader: return SidebarRailActive(s) ? s.hoverLabel : L"";
     case R::SidebarItem: {
         if (SidebarRailActive(s) && !s.hoverLabel.empty()) return s.hoverLabel;
-        if (const app::StarredItem* starred = s.places.FindStarred(s.hoverPath);
-            starred && !starred->badge.empty()) {
-            return starred->badge;
+        if (const app::StarredItem* starred = s.places.FindStarred(s.hoverPath)) {
+            std::wstring full = path::FriendlyPathText(starred->path);
+            if (!starred->badge.empty()) full += L"\n" + starred->badge;
+            return full;
         }
         if (const app::QuickAccessBadge* badge = s.places.FindQuickAccessBadge(s.hoverPath);
             badge && !badge->badge.empty()) {
@@ -2951,9 +3123,10 @@ std::wstring TooltipForHover(AppState& s) {
             const auto& entry = tab->EntryAt(s.hoverControlIndex);
             std::wstring tooltip = entry.name;
             if (!entry.change_type_text.empty()) {
-                tooltip += L" · " + entry.change_type_text + L" · " + entry.full_path;
+                tooltip += L" · " + entry.change_type_text + L" · " + path::FriendlyPathText(entry.full_path);
                 if (!entry.change_old_path.empty() && entry.change_old_path != entry.full_path)
-                    tooltip += L" (" + entry.change_old_path + L" → " + entry.full_path + L")";
+                    tooltip += L" (" + path::FriendlyPathText(entry.change_old_path) +
+                        L" → " + path::FriendlyPathText(entry.full_path) + L")";
                 return tooltip;
             }
             std::wstring full = entry.full_path;
@@ -3166,8 +3339,7 @@ void QueueVisibleTagDiscovery(AppState& s) {
         for (const auto& path : paths) {
             TagAdsDiscovery discovery;
             discovery.path = path;
-            discovery.records = app::ReadTagAdsV2(path);
-            if (discovery.records.empty()) discovery.legacy_names = app::ReadTagAds(path);
+            discovery.records = app::ReadTagAdsV2(path, &discovery.legacy_names);
             discoveries->push_back(std::move(discovery));
         }
         if (notify && PostMessageW(notify, WM_TAG_ADS_DISCOVERED, 0,

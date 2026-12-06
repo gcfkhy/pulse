@@ -670,9 +670,9 @@ json::Value StateSnapshot(AppState& s) {
     }
     if (!other_tabs.items().empty()) out.set("other_tabs", std::move(other_tabs));
 
-    if (s.quickPreview.visible()) {
+    if (s.quickPreview->visible()) {
         json::Value preview = json::Value::Object();
-        preview.set("path", U8(Shown(s.quickPreview.item().path)));
+        preview.set("path", U8(Shown(s.quickPreview->item().path)));
         out.set("preview", std::move(preview));
     } else {
         out.set("preview", nullptr);
@@ -1093,9 +1093,9 @@ bool WaitReady(AppState& s, const WaitSpec& spec, json::Value& out) {
         return true;
     }
     case WaitKind::PreviewOpen:
-        if (!s.quickPreview.visible()) return false;
+        if (!s.quickPreview->visible()) return false;
         out.set("ok", true);
-        out.set("path", U8(Shown(s.quickPreview.item().path)));
+        out.set("path", U8(Shown(s.quickPreview->item().path)));
         return true;
     }
     return true;
