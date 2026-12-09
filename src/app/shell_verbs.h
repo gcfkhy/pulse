@@ -55,6 +55,21 @@ inline bool ShellOwnsStaticVerb(std::wstring_view verb) noexcept {
     return same(L"runas") || same(L"runasuser") || same(L"install") || same(L"print");
 }
 
+// shell32's "Empty Recycle Bin verb invocation": the DelegateExecute of the
+// Recycle Bin's own shell\empty verb, which tweak tools copy onto
+// Directory\Background\shell and Folder\shell. Pulse runs its own 清空回收站
+// for it (ContextMenuController::ShellOperations::empty_recycle_bin).
+inline bool IsShellEmptyRecycleBinDelegate(std::wstring_view clsid) noexcept {
+    constexpr std::wstring_view kClsid = L"{48527bb3-e8de-450b-8910-8c4099cb8624}";
+    if (clsid.size() != kClsid.size()) return false;
+    for (size_t i = 0; i < kClsid.size(); ++i) {
+        wchar_t c = clsid[i];
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        if (c != kClsid[i]) return false;
+    }
+    return true;
+}
+
 // ext is ".dwg" (file), or a location key ":folder" / ":drive" / ":bg".
 // File keys return progid/OpenWith verbs plus "打开方式…". Location keys
 // return Directory/Folder/Drive/Background shell verbs, including cascades.

@@ -1186,6 +1186,63 @@ int wmain(int argc, wchar_t** argv) {
               "MultiSelectModel=Single static verb remains visible on single selection");
     }
 
+    {
+        // Directory\Background\shell\empty copied from the Recycle Bin's own verb
+        // (DelegateExecute = shell32's Empty Recycle Bin): Pulse's own empty runs,
+        // never shell32's delegate in the shell host.
+        using namespace pulse;
+        Check(app::IsShellEmptyRecycleBinDelegate(L"{48527bb3-e8de-450b-8910-8c4099cb8624}") &&
+                  app::IsShellEmptyRecycleBinDelegate(L"{48527BB3-E8DE-450B-8910-8C4099CB8624}") &&
+                  !app::IsShellEmptyRecycleBinDelegate(L"{48527bb3-e8de-450b-8910-8c4099cb8625}") &&
+                  !app::IsShellEmptyRecycleBinDelegate(L"48527bb3-e8de-450b-8910-8c4099cb8624") &&
+                  !app::IsShellEmptyRecycleBinDelegate(L""),
+              "empty-recycle delegate matches shell32's CLSID in any case, nothing else");
+
+        app::ContextMenuPrefs bin_prefs;
+        bin_prefs.persist = false;
+        int shell_verb_calls = 0, empty_calls = 0;
+        std::wstring sent_verb;
+        app::ContextMenuController controller;
+        app::ContextMenuController::ShellOperations ops;
+        ops.query = [](auto, HWND, bool, bool, auto) { return 302u; };
+        ops.execute_shell_verb = [&](const std::vector<std::wstring>&, const std::wstring& verb, bool) {
+            ++shell_verb_calls;
+            sent_verb = verb;
+        };
+        ops.empty_recycle_bin = [&] { ++empty_calls; };
+        controller.SetShellOperations(std::move(ops));
+
+        app::StaticVerb empty;
+        empty.verb = L"empty";
+        empty.display = L"清空回收站";
+        empty.delegate_clsid = L"{48527BB3-E8DE-450B-8910-8C4099CB8624}";
+        empty.reg_key = L"Directory\\Background\\shell\\empty";
+        app::StaticVerb other;
+        other.verb = L"tool";
+        other.display = L"Tool Here";
+        other.delegate_clsid = L"{DEL3}";
+        other.reg_key = L"Directory\\Background\\shell\\tool";
+        controller.CompleteStaticVerbs(ipc::kBackgroundVerbKey, { empty, other },
+                                       controller.cache_generation());
+        const std::vector<std::wstring> folder = { L"D:\\work\\project" };
+        controller.StartQuery(bin_prefs, nullptr, folder, true, ipc::kBackgroundVerbKey, false, {}, {});
+        bool changed = false;
+        const auto rows = controller.BuildOpenDisplay(bin_prefs, {}, changed);
+        Check(RowIndex(rows, L"清空回收站") >= 0, "background menu keeps the Shell's 清空回收站 row");
+        controller.OpenMenu({});
+        controller.CloseMenu();
+        Check(controller.ExecuteShellCommand(app::CmdShellStaticBase + 0 * ipc::kStaticVerbStride, {}, {}) &&
+                  empty_calls == 1 && shell_verb_calls == 0,
+              "Shell 清空回收站 row runs Pulse's empty, not the shell32 delegate");
+
+        controller.StartQuery(bin_prefs, nullptr, folder, true, ipc::kBackgroundVerbKey, false, {}, {});
+        controller.OpenMenu({});
+        controller.CloseMenu();
+        controller.ExecuteShellCommand(app::CmdShellStaticBase + 1 * ipc::kStaticVerbStride, {}, {});
+        Check(empty_calls == 1 && shell_verb_calls == 1 && sent_verb.starts_with(L"delegate:{DEL3}\n"),
+              "other DelegateExecute background verbs still go to the shell host");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "ALL PASSED");
     return failures ? 1 : 0;
 }

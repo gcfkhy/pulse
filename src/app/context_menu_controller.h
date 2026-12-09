@@ -49,6 +49,9 @@ public:
         std::function<void(const std::wstring&, const std::wstring&)> open_with_app;
         std::function<void(const std::wstring&, const std::wstring&)> execute_command;
         std::function<void(const std::vector<std::wstring>&, const std::wstring&, bool)> execute_shell_verb;
+        // The Shell's own 清空回收站 row (IsShellEmptyRecycleBinDelegate):
+        // Pulse's built-in empty, with its confirm, progress and bin refresh.
+        std::function<void()> empty_recycle_bin;
     };
     struct QueryCompletion {
         bool accepted = false;

@@ -739,6 +739,15 @@ bool ContextMenuController::ExecuteShellCommand(
             if (live == static_verbs_.end()) verb = nullptr;
             else if (verb && child > 0 && !contains(contains, *live)) verb = nullptr;
             if (verb && !verb->children.empty()) verb = nullptr;
+            if (verb && operations_.empty_recycle_bin &&
+                IsShellEmptyRecycleBinDelegate(verb->delegate_clsid)) {
+                // shell32's delegate run in pulse_shell for a folder left the
+                // bin full, and Pulse's views never heard of it. Pulse's own
+                // empty asks first, shows progress and refreshes the bin.
+                Close();
+                operations_.empty_recycle_bin();
+                return true;
+            }
             if (verb) {
                 if (!verb->delegate_clsid.empty() && operations_.execute_shell_verb) {
                     std::vector<std::wstring> targets;
