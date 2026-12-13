@@ -89,7 +89,7 @@ struct GeneratedDirectoryReceipt {
     DWORD volume = 0, index_high = 0, index_low = 0;
 };
 struct OpRequest {
-    std::optional<RenameIdentity> authorized_rename_identity; // Session-only helper identity.
+    std::optional<RenameIdentity> authorized_rename_identity; // Bound helper or history replay request.
     // Host-only batch authority; never serialized, replayed, or copied into undo records.
     std::vector<RenameIdentity> authorized_rename_identities;
     std::function<bool()> rename_authorized;
@@ -183,6 +183,7 @@ struct UndoEntry {
     OpType type = OpType::Copy;
     std::vector<std::wstring> sources;
     std::vector<std::wstring> destinations; // actual names, including keep-both results
+    std::vector<RenameIdentity> rename_ids; // same order as successful rename sources
     std::wstring dest_dir;
     std::wstring new_name;
     bool supported = true;    // false = recorded for history, cannot be undone
@@ -787,7 +788,8 @@ private:
     void BumpUiRevision() const noexcept { ui_revision_.fetch_add(1, std::memory_order_release); }
     OpStatus StatusLocked() const;
     void PushUndo(const OpRequest& req, uint64_t task_id,
-                  const std::vector<std::wstring>* actual_destinations = nullptr);
+                  const std::vector<std::wstring>* actual_destinations = nullptr,
+                  std::vector<RenameIdentity> rename_ids = {});
     // Undo's body; with `required_group` only when the newest step is in it.
     GroupUndo UndoNewest(const uint64_t* required_group, uint64_t required_task = 0);
     bool StartHistoryLocked(bool redo, uint64_t target, bool through_target);

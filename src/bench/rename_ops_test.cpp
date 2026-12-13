@@ -234,12 +234,98 @@ static int InlineSelectionTest() {
     return failures ? 1 : 0;
 }
 
+static int RenameHistoryIdentityTest() {
+    namespace fs = std::filesystem;
+    const auto root = fs::absolute(fs::path(L"bench_data") / (L"rename-history-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())));
+    if (!fs::create_directory(root)) return 2;
+    SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", (root / L"prefs").c_str());
+    OpsManager ops;
+    ops.Start([] {});
+    auto wait = [&](uint64_t before) {
+        const auto end = GetTickCount64() + 10000;
+        while (GetTickCount64() < end) {
+            if (ops.Status().completed_ops > before && !ops.HistoryProgress().busy && !ops.HasPendingOperations())
+                return true;
+            Sleep(5);
+        }
+        return false;
+    };
+    const auto a = root / L"a.txt", b = root / L"b.txt", saved = root / L"saved.txt";
+    std::ofstream(a) << "original";
+    OpRequest request;
+    request.type = OpType::Rename;
+    request.sources = {a.wstring()};
+    request.new_name = L"b.txt";
+    Check(ops.Submit(request) && wait(0) && Exact(b) && ops.CanUndo(), "record ordinary rename");
+    const auto json = ops.UndoToJson();
+    Check(ops.UndoFromJson(json) && ops.CanUndo(), "restore rename history with identities");
+    if (!Exact(b)) { ops.Stop(); fs::remove_all(root); return 1; }
+    fs::rename(b, saved);
+    std::ofstream(b) << "replacement";
+    auto before = ops.Status().completed_ops;
+    ops.Undo();
+    Check(wait(before) && !ops.HistoryProgress().completed_success && ops.CanUndo() &&
+          !Exact(a) && Exact(b) && Exact(saved), "undo refuses replacement after restart");
+    if (Exact(b) && !Exact(a)) {
+        fs::rename(b, root / L"other.txt");
+        fs::rename(saved, b);
+        before = ops.Status().completed_ops;
+        ops.Undo();
+        Check(wait(before) && ops.CanRedo() && Exact(a) && !Exact(b), "undo accepts restored original");
+        if (Exact(a) && !Exact(b)) {
+            fs::rename(a, saved);
+            std::ofstream(a) << "replacement";
+            before = ops.Status().completed_ops;
+            Check(ops.Redo() && wait(before) && !ops.HistoryProgress().completed_success &&
+                  ops.CanRedo() && Exact(a) && !Exact(b), "redo refuses replacement at the old name");
+            if (Exact(a)) fs::rename(a, root / L"other-redo.txt");
+            fs::rename(saved, a);
+        }
+        before = ops.Status().completed_ops;
+        Check(ops.Redo() && wait(before) && Exact(b) && !Exact(a), "redo accepts original");
+    }
+    std::ofstream(root / L"second.txt") << "second";
+    request.type = OpType::BatchRename;
+    request.sources = {b.wstring(), (root / L"second.txt").wstring()};
+    request.new_names = {L"first-new.txt", L"second-new.txt"};
+    before = ops.Status().completed_ops;
+    Check(ops.Submit(request) && wait(before) && Exact(root / L"second-new.txt"), "batch rename completed");
+    if (Exact(root / L"second-new.txt")) {
+        Check(ops.UndoFromJson(ops.UndoToJson()) && ops.UndoHistoryCount() == 2,
+              "serialize and reload a batch alongside an ordinary rename");
+        fs::rename(root / L"second-new.txt", root / L"second-real.txt");
+        std::ofstream(root / L"second-new.txt") << "replacement";
+        before = ops.Status().completed_ops;
+        ops.Undo();
+        Check(wait(before) && !ops.HistoryProgress().completed_success && !Exact(root / L"second.txt") &&
+              Exact(root / L"second-new.txt") && Exact(root / L"first-new.txt"), "batch undo refuses swapped file");
+    }
+    fs::create_directory(root / L"Folder");
+    OpRequest directory;
+    directory.type = OpType::Rename;
+    directory.sources = {(root / L"Folder").wstring()};
+    directory.new_name = L"folder";
+    before = ops.Status().completed_ops;
+    Check(ops.Submit(directory) && wait(before) && Exact(root / L"folder"), "case-only directory rename");
+    before = ops.Status().completed_ops;
+    ops.Undo();
+    Check(wait(before) && ops.HistoryProgress().completed_success && Exact(root / L"Folder"),
+          "bound directory undo restores original spelling");
+    Check(ops.UndoFromJson(LR"([{"type":4,"sup":true,"dest":"","name":"b","src":["a"],"dst":[]}])") &&
+        ops.UndoHistoryCount() == 1 && !ops.CanUndo(), "legacy path-only rename stays visible but cannot replay");
+    ops.Stop();
+    fs::remove_all(root);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1 && std::string_view(argv[1]) == "--rename-authorization") return AuthorizationRenameTest();
     if (argc > 1 && std::string_view(argv[1]) == "--inline-selection") return InlineSelectionTest();
     // Assertions compare Simplified error text from the embedded string table.
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
+    if (argc > 1 && std::string_view(argv[1]) == "--history-identity") return RenameHistoryIdentityTest();
     const auto root = std::filesystem::absolute(std::filesystem::path(L"bench_data") /
         (L"rename-ops-" + std::to_wstring(GetCurrentProcessId())));
     std::filesystem::create_directories(root / L"child");

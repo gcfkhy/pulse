@@ -14,6 +14,7 @@ struct ElevatedTransferCallbacks {
     std::function<void(const OpStatus&)> progress;
     std::function<ElevatedConflictAnswer(const ConflictItemInfo&)> conflict;
     std::function<bool()> paused;
+    std::optional<RenameIdentity> expected_rename;
 };
 // Serialized per process, authorized helper retained until shutdown/parent exit.
 // UAC cancellation returns immediately; the same request is never relaunched.

@@ -196,6 +196,11 @@ ShellTransferResult TransferWithElevatedHelper(const std::vector<std::wstring>& 
         ops::RenameIdentity identity;
         const DWORD error = ops::CaptureRenameIdentity(sources.front(), identity);
         if (error) { result.hr = HRESULT_FROM_WIN32(error); return result; }
+        if (callbacks.expected_rename && (identity.source != callbacks.expected_rename->source ||
+            identity.parent != callbacks.expected_rename->parent)) {
+            result.hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+            return result;
+        }
         for (const auto& object : {identity.source, identity.parent}) {
             request.Number(object.volume); request.Number(object.high); request.Number(object.low);
         }

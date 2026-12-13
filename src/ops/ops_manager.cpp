@@ -5,6 +5,7 @@
 #include "interactive_sibling_listing.h"
 #include "interactive_tree_watch.h"
 #include "../common/rename_identity.h"
+#include "rename_history.h"
 #include "../common/recycle_restore.h"
 #include "shell_command_template.h"
 // ops_manager.cpp — See ops_manager.h for the contract.
@@ -365,6 +366,8 @@ std::wstring RenameNameText(const std::wstring& name) {
 // "目标名称已存在" stays the key the UI maps to its own localized text.
 std::wstring RenameFailureText(DWORD code) {
     switch (code) {
+    case ERROR_FILE_INVALID:
+        return l10n::Get(l10n::StringId::AnotherProgramChangedItSoItWasNotOverwritten).c_str();
     case ERROR_ACCESS_DENIED:
     case ERROR_PRIVILEGE_NOT_HELD:
     case ERROR_ELEVATION_REQUIRED:
@@ -1036,6 +1039,7 @@ bool ParseRecoveryEntry(const std::wstring& object, RecoveryEntry& entry) {
     entry.request.new_name = json::ExtractString(object, L"name");
     entry.request.new_names = json::ExtractStringArray(object, L"names");
     entry.request.is_undo = json::ExtractBool(object, L"undo", false);
+    if (entry.request.is_undo && entry.request.type == OpType::Rename) return false;
     entry.request.duplicate_cleanup = json::ExtractBool(object, L"duplicate_cleanup", false);
     entry.request.only_if_empty = json::ExtractBool(object, L"only_if_empty", false);
     if (entry.request.type == OpType::EmptyRecycle) return entry.sequence != 0;
@@ -1210,7 +1214,8 @@ std::wstring OpsManager::JournalJsonLocked() const {
     std::wstring out = L"{\n  \"schema\":1,\n  \"entries\":[";
     bool first = true;
     auto append = [&](const QueueItem& item, bool active) {
-        if (item.controlled || item.req.rename_authorized || item.req.generated_output) return; // Session authority must never become path-only recovery requests.
+        if (item.controlled || item.req.rename_authorized || item.req.authorized_rename_identity ||
+            item.req.generated_output) return; // Never recover a bound request by path alone.
         if (item.req.sources.empty() && item.req.type != OpType::EmptyRecycle) return;
         // A phone operation is not resumed after a restart: the device may be
         // gone, and a half-done copy is left for the user to look at.
@@ -2644,7 +2649,8 @@ void OpsManager::InsertUndoLocked(UndoEntry entry) {
 }
 
 void OpsManager::PushUndo(const OpRequest& req, uint64_t task_id,
-                          const std::vector<std::wstring>* actual_destinations) {
+                          const std::vector<std::wstring>* actual_destinations,
+                          std::vector<RenameIdentity> rename_ids) {
     CompletedOperation completed;
     completed.task_id = task_id;
     completed.type = req.type;
@@ -2679,6 +2685,11 @@ void OpsManager::PushUndo(const OpRequest& req, uint64_t task_id,
     e.generated_directories = req.generated_directories;
     e.generated_directory_receipts = req.generated_directory_receipts;
     e.sources = req.sources;
+    if (e.type == OpType::Rename || e.type == OpType::BatchRename) {
+        e.supported = !rename_ids.empty() && rename_ids.size() == e.sources.size() &&
+            std::all_of(rename_ids.begin(), rename_ids.end(), UsableRenameId);
+        if (e.supported) e.rename_ids = std::move(rename_ids);
+    }
     if (actual_destinations) e.destinations = *actual_destinations;
     else if (req.type == OpType::BatchRename)
         for (size_t i = 0; i < req.sources.size(); ++i)
@@ -2699,6 +2710,12 @@ void OpsManager::PushUndo(const OpRequest& req, uint64_t task_id,
         [task_id](const auto& entry) { return task_id && entry.task_id == task_id; });
     if (existing != undo_.end()) {
         existing->sources.insert(existing->sources.end(), e.sources.begin(), e.sources.end());
+        if (e.type == OpType::Rename || e.type == OpType::BatchRename) {
+            existing->supported = existing->supported && e.supported;
+            if (existing->supported)
+                existing->rename_ids.insert(existing->rename_ids.end(), e.rename_ids.begin(), e.rename_ids.end());
+            else existing->rename_ids.clear();
+        }
         existing->destinations.insert(existing->destinations.end(), e.destinations.begin(), e.destinations.end());
         existing->generated_directory_receipts.insert(existing->generated_directory_receipts.end(), e.generated_directory_receipts.begin(), e.generated_directory_receipts.end());
         existing->generated_directories.insert(existing->generated_directories.end(), e.generated_directories.begin(), e.generated_directories.end());
@@ -3048,7 +3065,9 @@ void OpsManager::QueueHistoryRequestLocked() {
                 break;
             case OpType::Rename:
             case OpType::BatchRename:
+                if (i >= e.rename_ids.size()) { history_replay_.reset(); return; }
                 request.type = OpType::Rename;
+                request.authorized_rename_identity = e.rename_ids[i];
                 request.sources = {replay.redo ? source : destination};
                 request.new_name = FileName(replay.redo ? destination : source);
                 break;
@@ -7408,6 +7427,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
     }
 
     std::wstring rename_handoff;
+    std::vector<RenameIdentity> rename_ids;
     const auto rename_item = [&](const std::wstring& source, const std::wstring& name,
                                  std::wstring* error, DWORD* code, size_t index = 0) {
         if (shell_cancel_requested_.load() || stopping_.load() ||
@@ -7416,16 +7436,20 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             *code = ERROR_CANCELLED;
             return RenameResult::Rejected;
         }
+        // Record the source before it moves. A later occupant of the destination
+        // must never become the basis for undo, even on a KeepBoth retry.
+        RenameIdentity original{};
+        if (!req.is_undo && CaptureRenameIdentity(source, original) != ERROR_SUCCESS) original = {};
         auto result = RenameInProcess(source, name, error, code,
             !req.authorized_rename_identities.empty() ? &req.authorized_rename_identities[index] :
             req.authorized_rename_identity ? &*req.authorized_rename_identity : nullptr);
 #ifndef PULSE_ELEVATED_HOST
-        // The legacy elevation helper captures fresh path identities. A caller-bound
-        // reviewed batch must not replace its confirmed identities with those objects.
+        // A reviewed batch cannot be elevated as an unbound request.
         if (!req.rename_authorized && result == RenameResult::Rejected &&
             (*code == ERROR_ACCESS_DENIED || *code == ERROR_PRIVILEGE_NOT_HELD ||
              *code == ERROR_ELEVATION_REQUIRED)) {
             ElevatedTransferCallbacks callbacks;
+            callbacks.expected_rename = req.authorized_rename_identity;
             callbacks.authorization = [this](bool awaiting) {
                 SetStatus([&](OpStatus& status) {
                     status.can_pause = false;
@@ -7437,6 +7461,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 std::move(callbacks), name, true);
             if (elevated.mutated && elevated.sources.size() == 1 && elevated.destinations.size() == 1) {
                 *code = ERROR_SUCCESS;
+                if (!req.is_undo) rename_ids.push_back(original);
                 return RenameResult::Completed;
             }
             if (!elevated.cancelled && rename_handoff.empty()) rename_handoff = ParentOf(source);
@@ -7446,6 +7471,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 : elevated.error.empty() ? RenameFailureText(*code) : elevated.error;
         }
 #endif
+        if (result == RenameResult::Completed && !req.is_undo) rename_ids.push_back(original);
         return result;
     };
 
@@ -7500,7 +7526,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             recorded.authorized_rename_identities.clear();
             recorded.rename_authorized = {};
             recorded.rename_completed = {};
-            PushUndo(recorded, task_id, &ok_destinations);
+            PushUndo(recorded, task_id, &ok_destinations, std::move(rename_ids));
         }
         rename_result.complete = !cancelled && ok_sources.size() == req.sources.size();
         if (cancelled) {
@@ -7574,7 +7600,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             return;
         }
         if (local == RenameResult::Completed) {
-            PushUndo(completed, task_id);
+            PushUndo(completed, task_id, nullptr, std::move(rename_ids));
             SetStatus([&](OpStatus& st) {
                 st.active = false;
                 st.percent = -1.0f;
@@ -7819,6 +7845,7 @@ struct UndoJsonFields {
     std::vector<std::wstring> destinations;
     std::wstring dest_dir;
     std::wstring new_name;
+    std::vector<RenameIdentity> rename_ids;
 };
 bool UndoFragmentFits(const UndoJsonFragment& json, const UndoEntry& e) {
     return json.text && json.type == static_cast<int>(e.type) && json.supported == e.supported &&
@@ -7848,7 +7875,9 @@ std::wstring UndoEntryJson(const UndoJsonFields& e) {
         out += L"\"";
         if (j + 1 < e.destinations.size()) out += L",";
     }
-    out += L"]}";
+    out += L"]";
+    AppendRenameIds(out, e.rename_ids);
+    out += L"}";
     return out;
 }
 }  // namespace
@@ -7874,7 +7903,7 @@ std::shared_ptr<const std::wstring> OpsManager::UndoJsonSnapshot() const {
                 parts.push_back(e.json.text);
             } else {
                 parts.emplace_back();
-                stale.push_back({i, e.type, e.supported, e.sources, e.destinations, e.dest_dir, e.new_name});
+                stale.push_back({i, e.type, e.supported, e.sources, e.destinations, e.dest_dir, e.new_name, e.rename_ids});
             }
         }
     }
@@ -8046,7 +8075,17 @@ bool OpsManager::UndoFromJson(const std::wstring& in) {
             }
             skipSpace();
         }
-        if (i < in.size() && in[i] == L'}') ++i;
+        if (e.type == OpType::Rename || e.type == OpType::BatchRename) {
+            if (i < in.size() && in[i] == L',') {
+                if (!readValue(L"rename_ids", v) || !ParseRenameIds(v, e.sources.size(), e.rename_ids))
+                    return false;
+                skipSpace();
+            }
+            // Legacy records have no evidence that the path still names the same object.
+            if (e.rename_ids.empty()) e.supported = false;
+        }
+        if (i >= in.size() || in[i] != L'}') return false;
+        ++i;
         parsed.push_back(std::move(e));
     }
     std::lock_guard<std::mutex> lock(mutex_);
