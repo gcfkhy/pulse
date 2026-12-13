@@ -71,21 +71,30 @@ bool ParseU64(std::wstring_view s, uint64_t& out) {
     uint64_t v = 0;
     for (wchar_t c : s) {
         if (c < L'0' || c > L'9') return false;
-        v = v * 10 + static_cast<uint64_t>(c - L'0');
+        const auto digit = static_cast<uint64_t>(c - L'0');
+        if (v > (UINT64_MAX - digit) / 10) return false;
+        v = v * 10 + digit;
     }
     out = v;
     return true;
 }
 
-bool ParseSizeBytes(std::wstring_view raw, uint64_t& bytes) {
+bool ParseSizeBytes(std::wstring_view raw, uint64_t& bytes, bool& fractional_byte) {
+    fractional_byte = false;
     std::wstring s = Fold(raw);
     while (!s.empty() && s.back() == L' ') s.pop_back();
     if (s == L"empty" || s == L"0") { bytes = 0; return true; }
     size_t i = 0;
     while (i < s.size() && s[i] >= L'0' && s[i] <= L'9') ++i;
-    if (i == 0) return false;
     uint64_t n = 0;
-    if (!ParseU64(std::wstring_view(s.data(), i), n)) return false;
+    if (i && !ParseU64(std::wstring_view(s.data(), i), n)) return false;
+    std::wstring_view fraction;
+    if (i < s.size() && s[i] == L'.') {
+        const size_t begin = ++i;
+        while (i < s.size() && s[i] >= L'0' && s[i] <= L'9') ++i;
+        if (i == begin) return false;
+        fraction = std::wstring_view(s).substr(begin, i - begin);
+    } else if (!i) return false;
     std::wstring_view unit(s.data() + i, s.size() - i);
     uint64_t mul = 1;
     if (unit.empty() || unit == L"b") mul = 1;
@@ -94,7 +103,16 @@ bool ParseSizeBytes(std::wstring_view raw, uint64_t& bytes) {
     else if (unit == L"gb" || unit == L"g") mul = 1024ull * 1024ull * 1024ull;
     else if (unit == L"tb" || unit == L"t") mul = 1024ull * 1024ull * 1024ull * 1024ull;
     else return false;
-    bytes = n * mul;
+    // Long multiplication from the least significant digit avoids floating-point
+    // rounding at a byte boundary, even for very long decimal fractions.
+    uint64_t extra = 0;
+    for (auto it = fraction.rbegin(); it != fraction.rend(); ++it) {
+        const uint64_t product = (*it - L'0') * mul + extra;
+        fractional_byte |= product % 10 != 0;
+        extra = product / 10;
+    }
+    if (n > (UINT64_MAX - extra) / mul) return false;
+    bytes = n * mul + extra;
     return true;
 }
 
@@ -217,7 +235,14 @@ void ApplySizeToken(Term& t, std::wstring_view raw) {
     else if (s.starts_with(L">")) { how = SizeHow::Gt; num = std::wstring_view(s).substr(1); }
     else if (s.starts_with(L"<")) { how = SizeHow::Lt; num = std::wstring_view(s).substr(1); }
     uint64_t bytes = 0;
-    if (!ParseSizeBytes(num, bytes)) return;
+    bool fractional_byte = false;
+    if (!ParseSizeBytes(num, bytes, fractional_byte)) return;
+    if (fractional_byte) {
+        // File sizes are whole bytes. For example, < 1.5 bytes means <= 1.
+        if (how == SizeHow::Lt) how = SizeHow::Le;
+        else if (how == SizeHow::Ge) how = SizeHow::Gt;
+        else if (how == SizeHow::Eq) { how = SizeHow::Lt; bytes = 0; }
+    }
     t.size_how = how;
     t.size_lo = bytes;
 }
@@ -250,7 +275,20 @@ bool LooksLikeAbsPath(std::wstring_view s) {
     if (s == L"pulse:recycle") return true;
     if (s.size() >= 2 && ((s[0] >= L'A' && s[0] <= L'Z') || (s[0] >= L'a' && s[0] <= L'z')) &&
         s[1] == L':') return true;
-    return s.size() >= 2 && s[0] == L'\\' && s[1] == L'\\';
+    return s.starts_with(L"\\\\") || s.starts_with(L"//");
+}
+
+std::wstring QueryPath(std::wstring_view raw) {
+    auto normalized = path::StripExtendedPathPrefix(raw);
+    std::replace(normalized.begin(), normalized.end(), L'/', L'\\');
+    return normalized;
+}
+
+void ApplyPath(Term& t, std::wstring_view raw) {
+    ApplyName(t, QueryPath(raw), false);
+    t.name_in_path = true;
+    t.match_full_path = t.name_how == NameHow::Wildcard || LooksLikeAbsPath(t.name) ||
+                        t.name.find(L'\\') != std::wstring::npos;
 }
 
 std::wstring_view StripQuotes(std::wstring_view s) {
@@ -325,7 +363,7 @@ bool ConsumeContentOrFlag(const RawToken& tok, CompiledQuery& q) {
     if (IsModifier(tok.text, L"path", val) || IsModifier(tok.text, L"\u8def\u5f84", val)) {
         if (LooksLikeAbsPath(val)) {
             if (q.path_prefix.empty() && !tok.negated) {
-                q.path_prefix = path::StripExtendedPathPrefix(val);
+                q.path_prefix = QueryPath(val);
                 return true;
             }
             return false;
@@ -367,7 +405,10 @@ Term ParseTerm(std::wstring_view tok, bool quoted, bool negated) {
     }
     if (!quoted && (IsModifier(tok, L"size", val) || IsModifier(tok, L"\u5927\u5c0f", val))) {
         ApplySizeToken(t, val);
-        t.size_not = negated;
+        if (t.size_how == SizeHow::Any && !val.empty()) {
+            ApplyName(t, tok, false);
+            t.name_not = negated;
+        } else t.size_not = negated;
         return t;
     }
     if (!quoted && (IsModifier(tok, L"dm", val) || IsModifier(tok, L"datemodified", val) ||
@@ -376,41 +417,38 @@ Term ParseTerm(std::wstring_view tok, bool quoted, bool negated) {
         t.date_not = negated;
         return t;
     }
-    if (!quoted && (IsModifier(tok, L"folder", val) || IsModifier(tok, L"\u6587\u4ef6\u5939", val))) {
-        t.folder = true;
-        if (!val.empty()) ApplyName(t, val, false);
-        if (negated) t.name_not = true; // !folder:foo → not (folder named foo); lone !folder: → files
-        if (negated && val.empty()) { t.folder = false; t.file = true; t.name_not = false; }
-        return t;
-    }
-    if (!quoted && (IsModifier(tok, L"file", val) || IsModifier(tok, L"\u6587\u4ef6", val))) {
-        t.file = true;
-        if (!val.empty()) ApplyName(t, val, false);
-        if (negated && val.empty()) { t.file = false; t.folder = true; }
+    const bool folder = !quoted && (IsModifier(tok, L"folder", val) || IsModifier(tok, L"\u6587\u4ef6\u5939", val));
+    if (folder || (!quoted && (IsModifier(tok, L"file", val) || IsModifier(tok, L"\u6587\u4ef6", val)))) {
+        // Negate the entire kind-and-name predicate. For a bare kind, invert the kind directly.
+        t.folder = negated && val.empty() ? !folder : folder;
+        t.file = !t.folder;
+        if (!val.empty()) {
+            ApplyName(t, val, false);
+            t.name_not = negated;
+        }
         return t;
     }
     if (!quoted && (IsModifier(tok, L"path", val) || IsModifier(tok, L"\u8def\u5f84", val))) {
-        ApplyName(t, val, false);
-        t.name_in_path = true;
+        ApplyPath(t, val);
         t.name_not = negated;
         return t;
     }
     if (!quoted && IsTypeKey(tok, val)) {
         bool folders_only = false;
         if (ExpandKindToken(val, t.exts, folders_only)) {
-            if (folders_only) t.folder = true;
-            t.ext_not = negated;
+            if (folders_only) {
+                t.folder = !negated;
+                t.file = negated;
+            } else t.ext_not = negated;
             return t;
         }
         ApplyExt(t, val);
         t.ext_not = negated;
         return t;
     }
-    ApplyName(t, tok, quoted);
+    if (!quoted && tok.find_first_of(L"\\/") != std::wstring_view::npos) ApplyPath(t, tok);
+    else ApplyName(t, tok, quoted);
     t.name_not = negated;
-    if (!quoted && !t.name.empty() &&
-        (tok.find(L'\\') != std::wstring_view::npos || tok.find(L'/') != std::wstring_view::npos))
-        t.name_in_path = true;
     return t;
 }
 
@@ -687,10 +725,20 @@ bool QueryHasFolderFilter(const CompiledQuery& q) {
     return false;
 }
 
+bool MatchFullPath(std::wstring_view candidate, const Term& term) {
+    if (term.name_how != NameHow::Wildcard && LooksLikeAbsPath(term.name))
+        return path::IsSamePathOrUnder(candidate, term.name);
+    std::wstring normalized;
+    if (candidate.find(L'/') != std::wstring_view::npos || candidate.starts_with(L"\\\\?\\")) {
+        normalized = QueryPath(candidate);
+        candidate = normalized;
+    }
+    return MatchName(candidate.data(), static_cast<uint32_t>(candidate.size()), term);
+}
+
 bool MatchTerm(std::wstring_view path, std::wstring_view name, bool is_dir,
                uint64_t size, uint64_t modified, const Term& term) {
-    if (term.folder && !is_dir) return false;
-    if (term.file && is_dir) return false;
+    if ((term.folder && !is_dir) || (term.file && is_dir)) return term.name_not;
     if (!term.exts.empty()) {
         bool ok = MatchExt(name.data(), static_cast<uint32_t>(name.size()), term);
         if (term.ext_not) ok = !ok;
@@ -710,8 +758,8 @@ bool MatchTerm(std::wstring_view path, std::wstring_view name, bool is_dir,
         bool ok = false;
         if (!term.name_in_path) {
             ok = MatchName(name.data(), static_cast<uint32_t>(name.size()), term);
-        } else if (term.name_how == NameHow::Wildcard) {
-            ok = WildcardFolded(path.data(), static_cast<uint32_t>(path.size()), term.name);
+        } else if (term.match_full_path) {
+            ok = MatchFullPath(path, term);
         } else {
             size_t begin = 0;
             while (begin < path.size()) {

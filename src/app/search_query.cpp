@@ -131,22 +131,16 @@ std::wstring CollectSizeTokens(std::wstring_view raw) {
 }
 
 bool ParseSmartSize(const std::wstring& tok, AdvancedSearchSpec& spec) {
-    size_t i = 0;
-    if (i < tok.size() && (tok[i] == L'>' || tok[i] == L'<')) ++i; else return false;
-    if (i < tok.size() && tok[i] == L'=') ++i;
-    const size_t digits = i;
-    while (i < tok.size() && (iswdigit(tok[i]) || tok[i] == L'.')) ++i;
-    if (i == digits) return false;
-    const std::wstring unit = tok.substr(i);
-    if (!unit.empty() && unit != L"k" && unit != L"kb" && unit != L"m" && unit != L"mb" &&
-        unit != L"g" && unit != L"gb") return false;
+    if (tok.empty() || (tok.front() != L'>' && tok.front() != L'<')) return false;
+    const std::wstring filter = L"size:" + tok;
+    if (!index::QueryUsesAttrs(index::ParseQuery(filter))) return false;
     if (tok == L">10mb" || tok == L">10m") spec.size = SizePreset::Gt10MB;
     else if (tok == L">100mb" || tok == L">100m") spec.size = SizePreset::Gt100MB;
     else if (tok == L">1gb" || tok == L">1g") spec.size = SizePreset::Gt1GB;
     else if (tok == L"<1mb" || tok == L"<1m") spec.size = SizePreset::Lt1MB;
     else {
         spec.size = SizePreset::Custom;
-        spec.size_custom = L"size:" + tok;
+        spec.size_custom = filter;
     }
     return true;
 }

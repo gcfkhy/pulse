@@ -36,6 +36,21 @@ int main() {
     const auto size_query = pulse::index::ParseQuery(NormalizeGlobalSearchQuery(L"size:>10mb"));
     check(pulse::index::QueryUsesAttrs(size_query), "explicit size unit filter retained");
     check(pulse::index::QueryUsesAttrs(pulse::index::ParseQuery(NormalizeGlobalSearchQuery(L">10mb"))), "smart size unit filter compiled");
+    auto matches_size = [](const wchar_t* text, uint64_t bytes) {
+        const auto query = pulse::index::ParseQuery(NormalizeGlobalSearchQuery(text));
+        return query.groups.size() == 1 && query.groups.front().size() == 1 &&
+            pulse::index::MatchTerm(L"C:\\file", L"file", false, bytes, 0, query.groups.front().front());
+    };
+    check(!matches_size(L">1.5mb", 5) && !matches_size(L">1.5mb", 1572864) &&
+          matches_size(L">1.5mb", 1572865) && matches_size(L">1.5mb", 2097152), "decimal MiB strict boundary");
+    check(matches_size(L"size:1.5mb", 1572864) && matches_size(L">=.5kb", 512) &&
+          !matches_size(L">=.5kb", 511), "exact and inclusive decimal size");
+    check(matches_size(L"size:<1.5", 1) && !matches_size(L"size:<1.5", 2) &&
+          !matches_size(L"size:>=1.5", 1) && matches_size(L"size:>=1.5", 2) &&
+          !matches_size(L"size:1.5", 1), "fractional byte comparisons preserve ordering");
+    check(NormalizeGlobalSearchQuery(L">1..5mb") == L">1..5mb" &&
+          !matches_size(L"size:>1..5mb", 5) && !matches_size(L"size:18446744073709551616", 0) &&
+          !matches_size(L"size:16777216tb", 0), "malformed and overflowing sizes do not become wildcard or wrap");
     const auto converted = EvaluateGlobalSearchCalculation(L"5kg to lb");
     check(converted && converted->alternatives.size() == 3 && value(converted->alternatives[0].query.c_str(), 5000), "alternate unit pills retain original source precision");
     check(MatchGlobalSearchCommands(L">").size() == 4 && MatchGlobalSearchCommands(L"主题").empty(), "commands require prefix");

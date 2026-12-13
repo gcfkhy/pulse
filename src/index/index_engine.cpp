@@ -1165,8 +1165,7 @@ bool Engine::MatchNodeLocked(int32_t i, const CompiledQuery& q, int32_t prefix_n
     const Attr a = AttrAt(i);
 
     auto match_term = [&](const Term& t) -> bool {
-        if (t.folder && !is_dir) return false;
-        if (t.file && is_dir) return false;
+        if ((t.folder && !is_dir) || (t.file && is_dir)) return t.name_not;
         if (!t.exts.empty()) {
             bool ok = MatchExt(nm.data(), static_cast<uint32_t>(nm.size()), t);
             if (t.ext_not) ok = !ok;
@@ -1186,9 +1185,8 @@ bool Engine::MatchNodeLocked(int32_t i, const CompiledQuery& q, int32_t prefix_n
         if (t.name_how != NameHow::Any) {
             bool ok = false;
             if (t.name_in_path) {
-                if (t.name_how == NameHow::Wildcard) {
-                    std::wstring path = BuildPathLocked(i);
-                    ok = WildcardFolded(path.data(), static_cast<uint32_t>(path.size()), t.name);
+                if (t.match_full_path) {
+                    ok = MatchFullPath(BuildPathLocked(i), t);
                 } else {
                     ParentChainGuard chain(LiveCount());
                     for (int32_t j = i; chain.Visit(j); j = NodeAt(j).parent) {

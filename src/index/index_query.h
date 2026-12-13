@@ -30,6 +30,7 @@ struct Term {
     std::wstring name; // case-folded except regex, whose escapes are case-sensitive
     NameHow name_how = NameHow::Any;
     bool name_in_path = false;
+    bool match_full_path = false; // multi-component, absolute or wildcard path
     bool name_not = false;
     bool pinyin = false;
 
@@ -82,6 +83,7 @@ bool QueryHasExtFilter(const CompiledQuery& q);
 bool QueryHasNameFilter(const CompiledQuery& q);
 bool QueryHasFolderFilter(const CompiledQuery& q);
 bool MatchName(const wchar_t* s, uint32_t n, const Term& t);
+bool MatchFullPath(std::wstring_view path, const Term& term);
 bool MatchExt(const wchar_t* s, uint32_t n, const Term& t);
 bool MatchSize(uint64_t bytes, const Term& t);
 bool MatchDate(uint64_t filetime, const Term& t);
