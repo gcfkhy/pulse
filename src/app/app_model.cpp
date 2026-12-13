@@ -1798,9 +1798,8 @@ void FillPaneViewModel(ui::PaneViewModel& out, const Pane& pane, const PlacesCat
     const Tab* tab = pane.ActiveTab();
     if (g_media_decorator && tab) g_media_decorator(*tab, out);
     if (g_extension_decorator && tab) g_extension_decorator(*tab, out);
-    // A media column order without those columns on screen (switched off,
-    // another folder) sorts by name (SortEntries); show it as such.
-    if (!out.media_columns && out.sort_column >= ui::SortColumn::MediaTaken) out.sort_column = ui::SortColumn::Name;
+    // The decorator knows whether metadata is available even in a view without columns.
+    if (!g_media_decorator && out.sort_column >= ui::SortColumn::MediaTaken) out.sort_column = ui::SortColumn::Name;
     if (g_dup_decorator && tab && tab->current_path.starts_with(L"pulse:ai-list:"))
         g_dup_decorator(tab->current_path, out);
 }

@@ -2477,6 +2477,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             dv.view_generation = tab->view_generation;
             dv.path = penetrated ? e.link_target
                                  : EntryFullPath(*tab, tab->selected_index);
+            dv.can_rate = !dv.is_dir && app::CanRateEntry(*tab, e, dv.path);
             FillGitDetails(s, *tab, dv);   // the Git section, inside a repository
             // 下载并预览 (C4b): only the entry itself; a shortcut's target is
             // not what the well would download.
@@ -2570,7 +2571,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             }
             if (!dv.is_dir && !dv.cloud_online && !fs::IsVirtualPath(dv.path) &&
                 app::media::KindOfName(dv.name) != app::media::Kind::None) {
-                dv.can_rate = app::CanRateName(dv.name);
                 if (const auto props = app::media::Find(dv.path, dv.modified_value, dv.size_value)) {
                     dv.rating = props->rating;
                     dv.duration_text = app::media::FormatDuration(props->duration);

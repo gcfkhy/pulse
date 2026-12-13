@@ -125,7 +125,7 @@ void RatingTests() {
         }
     };
     pulse::app::SetMediaSortKeySource(&Source::Keys);
-    const std::wstring folder = L"C:\Pics";
+    const std::wstring folder = L"C:\\Pics";
     const pulse::app::ScopedMediaSortFolder scope(folder);
     const auto order = [&](pulse::ui::SortDirection direction) {
         std::vector<pulse::fs::DirEntry> rows = {File(L"zero"), File(L"five"), File(L"two"), File(L"also")};

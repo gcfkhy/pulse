@@ -12,6 +12,7 @@
 
 namespace pulse {
 struct AppState;
+namespace fs { struct DirEntry; }
 namespace app {
 struct Tab;
 
@@ -37,6 +38,9 @@ inline bool CanRateName(std::wstring_view name) {
         return false;
     }
 }
+
+// Shared by the details panel and the write command. Uses snapshot data only.
+bool CanRateEntry(const Tab& tab, const fs::DirEntry& entry, const std::wstring& path);
 
 // The selected files' full paths when every one of them can hold a rating;
 // empty when the selection is empty or has a folder, a cloud placeholder or

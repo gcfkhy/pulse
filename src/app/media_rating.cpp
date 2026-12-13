@@ -4,6 +4,7 @@
 #include "media_props.h"
 #include "../common/path_utils.h"
 #include "../fs/fs_enum.h"
+#include "../fs/cloud_state.h"
 #include <objbase.h>
 #include <propsys.h>
 #include <propvarutil.h>
@@ -108,16 +109,19 @@ Writer& Instance() {
 
 } // namespace
 
+bool CanRateEntry(const Tab& tab, const fs::DirEntry& entry, const std::wstring& path) {
+    return tab.snapshot && !tab.content_results && !tab.current_path.empty() && !fs::IsVirtualPath(tab.current_path) &&
+           !path.empty() && !fs::IsVirtualPath(path) && !entry.is_dir && !entry.cloud_recall &&
+           !fs::IsCloudPlaceholder(entry.attrs) && CanRateName(entry.name);
+}
+
 std::vector<std::wstring> RatableSelection(const Tab& tab) {
     std::vector<std::wstring> out;
-    if (!tab.snapshot || tab.content_results || tab.current_path.empty() || fs::IsVirtualPath(tab.current_path))
-        return out;
+    if (!tab.snapshot || tab.content_results) return out;
     for (const int index : tab.SelectedIndices()) {
         if (index < 0 || static_cast<size_t>(index) >= tab.EntryCount()) return {};
-        const fs::DirEntry entry = tab.EntryAt(static_cast<size_t>(index));
-        if (entry.is_dir || entry.cloud_recall || !CanRateName(entry.name)) return {};
         std::wstring full = EntryFullPath(tab, index);
-        if (full.empty()) return {};
+        if (!CanRateEntry(tab, tab.EntryAt(static_cast<size_t>(index)), full)) return {};
         out.push_back(std::move(full));
     }
     return out;

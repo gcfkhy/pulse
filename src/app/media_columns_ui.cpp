@@ -89,26 +89,39 @@ std::wstring Cell(const MediaColumnsState& state, int source, ui::SortColumn col
     }
 }
 
-void Decorate(const Tab& tab, ui::PaneViewModel& out) {
-    if (!g_enabled.load(std::memory_order_relaxed) || tab.view_mode != ui::ViewMode::Details ||
-        out.this_pc_columns || out.is_search || out.content_results || out.column_strip.Active() ||
-        tab.loading || !tab.snapshot || !Eligible(tab.current_path)) {
-        // Grouping still needs metadata outside Details. Cancel only this tab.
-        if (!g_enabled.load(std::memory_order_relaxed) ||
-            !IsMediaGroup(GroupByFromInt(tab.EffectiveGroup())) || tab.loading ||
-            !tab.snapshot || !Eligible(tab.current_path)) {
-            media::Cancel(&tab);
-            tab.media_snapshot.reset();
-            tab.media_state.reset();
-        }
-        return;
-    }
+bool MediaOrder(const Tab& tab) {
+    return tab.sort_column >= ui::SortColumn::MediaTaken || IsMediaGroup(GroupByFromInt(tab.EffectiveGroup()));
+}
+
+bool CanReadMedia(const Tab& tab) {
+    return g_enabled.load(std::memory_order_relaxed) && tab.snapshot && !tab.loading && !tab.content_results &&
+           !tab.search_content_active && tab.snapshot_path == tab.current_path && Eligible(tab.current_path);
+}
+
+void EnsureMedia(const Tab& tab) {
     if (tab.media_snapshot != tab.snapshot || !tab.media_state) {
         tab.media_snapshot = tab.snapshot;
         tab.media_state = Build(tab);
     }
+}
+
+void Decorate(const Tab& tab, ui::PaneViewModel& out) {
+    const bool columns = tab.view_mode == ui::ViewMode::Details && !out.this_pc_columns &&
+                         !out.is_search && !out.content_results && !out.column_strip.Active();
+    // Sorting and grouping need the same asynchronous reads, even without visible columns.
+    if ((columns || MediaOrder(tab)) && CanReadMedia(tab)) {
+        EnsureMedia(tab);
+    } else {
+        media::Cancel(&tab);
+        tab.media_snapshot.reset();
+        tab.media_state.reset();
+    }
     const std::shared_ptr<const MediaColumnsState>& state = tab.media_state;
-    if (state->kind == media::Kind::None) return;
+    if (!state || state->kind == media::Kind::None) {
+        if (out.sort_column >= ui::SortColumn::MediaTaken) out.sort_column = ui::SortColumn::Name;
+        return;
+    }
+    if (!columns) return;
     out.media_columns = static_cast<uint8_t>(state->kind);
     out.media_cell = [state](int source, ui::SortColumn column) { return Cell(*state, source, column); };
 }
@@ -274,24 +287,15 @@ bool ResortForMediaProps(AppState& s) {
         (GetKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetKeyState(VK_RBUTTON) & 0x8000) != 0;
     ForEachPane(s, [&](app::Pane& pane) {
         app::Tab* tab = pane.ActiveTab();
-        if (!tab) return;
+        if (!tab || !app::MediaOrder(*tab) || !app::CanReadMedia(*tab)) return;
+        app::EnsureMedia(*tab);
         const uint64_t revision = app::media::Revision(tab->current_path);
-        const bool grouped = app::IsMediaGroup(app::GroupByFromInt(tab->EffectiveGroup()));
-        // Grouping needs the values in any view; the columns only ask in Details.
-        if (grouped && tab->snapshot && !tab->loading && !tab->content_results &&
-            tab->snapshot_path == tab->current_path && app::Eligible(tab->current_path) &&
-            (tab->media_snapshot != tab->snapshot || !tab->media_state)) {
-            tab->media_snapshot = tab->snapshot;
-            tab->media_state = app::Build(*tab);
-        }
-        if ((tab->sort_column < ui::SortColumn::MediaTaken && !grouped) || !tab->snapshot || tab->loading ||
-            tab->pending_generation != 0 || tab->content_results || tab->search_content_active ||
-            !tab->media_state || tab->media_state->kind == app::media::Kind::None ||
-            tab->snapshot_path != tab->current_path || !tab->held_renames.empty() ||
+        if (tab->media_state->kind == app::media::Kind::None ||
             tab->snapshot->size() > kLiveResortLimit ||
             (tab->media_resort_revision == revision && tab->media_resort_snapshot == tab->snapshot.get()))
             return;
-        if (busy || now - tab->media_resorted_at < kResortIntervalMs) {
+        if (busy || tab->pending_generation != 0 || !tab->held_renames.empty() ||
+            now - tab->media_resorted_at < kResortIntervalMs) {
             waiting = true;
             return;
         }
