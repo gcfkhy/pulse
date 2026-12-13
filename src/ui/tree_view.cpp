@@ -50,7 +50,7 @@ uint32_t ToU32(std::wstring_view v) {
 }
 
 // Control characters as visible escapes, so every node stays on one line.
-std::wstring Visible(const std::wstring& s) {
+std::wstring Visible(std::wstring_view s) {
     std::wstring out;
     out.reserve(s.size());
     for (const wchar_t c : s) {
@@ -61,6 +61,14 @@ std::wstring Visible(const std::wstring& s) {
         else out += c;
     }
     return out;
+}
+
+std::wstring JsonDisplay(std::wstring_view text) {
+    constexpr size_t limit = 400;
+    if (text.size() <= limit) return Visible(text);
+    size_t end = limit;
+    if (IS_HIGH_SURROGATE(text[end - 1]) && IS_LOW_SURROGATE(text[end])) --end;
+    return Visible(text.substr(0, end)) + L'\x2026';
 }
 
 std::wstring JsonQuote(const std::wstring& s) {
@@ -176,6 +184,7 @@ bool TreeView::SetPayloadImpl(const std::wstring& payload,
             error_ = Unescape(f[4]);
             error_line_ = ToU32(f[5]);
             error_column_ = ToU32(f[6]);
+            source_truncated_ = f.size() >= 8 && f[7] == L"1";
         } else if (tag == L'N' && f.size() >= 7) {
             Node n;
             n.depth = ToU32(f[1]);
@@ -241,7 +250,7 @@ void TreeView::Clear() {
     decltype(plain_){}.swap(plain_);
     error_.clear();
     error_line_ = error_column_ = 0;
-    xml_ = truncated_ = false;
+    xml_ = truncated_ = source_truncated_ = false;
     decltype(nodes_){}.swap(nodes_);
     decltype(expanded_){}.swap(expanded_);
     decltype(rows_){}.swap(rows_);
@@ -291,11 +300,13 @@ std::vector<std::wstring> TreeView::StatusParts() const {
     std::vector<std::wstring> parts;
     parts.push_back(xml_ ? L"XML" : L"JSON");
     if (current_ >= 0) {
-        parts.push_back(PathOf(static_cast<size_t>(current_)));
+        const auto path = PathOf(static_cast<size_t>(current_));
+        parts.push_back(xml_ ? path : JsonDisplay(path));
         if (std::wstring type = CurrentType(); !type.empty()) parts.push_back(std::move(type));
+        if (truncated_) parts.back() += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
     } else {
         std::wstring count = std::to_wstring(nodes_.size()) + (pulse::l10n::Get(pulse::l10n::StringId::Nodes).c_str());
-        if (truncated_) count += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
+        if (truncated_ || source_truncated_) count += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
         parts.push_back(std::move(count));
     }
     return parts;
@@ -354,15 +365,15 @@ std::wstring TreeView::RowText(size_t i, std::vector<Piece>* pieces) const {
                 put(std::to_wstring(n.index), kDim);
                 put(L": ", kDim);
             } else {
-                put(L"\"" + Visible(n.key) + L"\"", kKey);
+                put(L"\"" + JsonDisplay(n.key) + L"\"", kKey);
                 put(L": ", kText);
             }
         }
         switch (n.type) {
         case L'o': put(L"{ " + std::to_wstring(n.children) + L" }", kDim); break;
         case L'a': put(L"[ " + std::to_wstring(n.children) + L" ]", kDim); break;
-        case L's': put(L"\"" + Visible(n.value) + L"\"", kString); break;
-        case L'n': put(n.value, kNumber); break;
+        case L's': put(L"\"" + JsonDisplay(n.value) + L"\"", kString); break;
+        case L'n': put(JsonDisplay(n.value), kNumber); break;
         default: put(n.value, kKeyword); break;  // true / false / null
         }
         return s;
@@ -521,25 +532,26 @@ std::wstring TreeView::PathOf(size_t i) const {
     return path;
 }
 
-void TreeView::AppendJson(size_t i, int indent, std::wstring& out) const {
+bool TreeView::AppendJson(size_t i, int indent, std::wstring& out) const {
     const Node& n = nodes_[i];
-    if (n.type == L's') { out += JsonQuote(n.value); return; }
-    if (n.type != L'o' && n.type != L'a') { out += n.value; return; }
+    if (n.type == L's') { out += JsonQuote(n.value); return true; }
+    if (n.type != L'o' && n.type != L'a') { out += n.value; return true; }
     const bool object = n.type == L'o';
-    if (n.children == 0) { out += object ? L"{}" : L"[]"; return; }
+    if (n.children == 0) { out += object ? L"{}" : L"[]"; return n.end == i + 1; }
     out += object ? L"{\n" : L"[\n";
-    bool first = true;
+    uint32_t written = 0;
     for (size_t j = i + 1; j < n.end; j = nodes_[j].end) {
-        if (!first) out += L",\n";
-        first = false;
+        if (written) out += L",\n";
         out.append(static_cast<size_t>(indent + 2), L' ');
         if (object) { out += JsonQuote(nodes_[j].key); out += L": "; }
-        AppendJson(j, indent + 2, out);
+        if (!AppendJson(j, indent + 2, out)) return false;
+        ++written;
     }
-    if (n.end == i + 1) { out.append(static_cast<size_t>(indent + 2), L' '); out += L"\x2026"; }
+    if (written != n.children) return false;
     out += L'\n';
     out.append(static_cast<size_t>(indent), L' ');
     out += object ? L'}' : L']';
+    return true;
 }
 
 void TreeView::AppendXml(size_t i, int indent, std::wstring& out, bool subtree_root) const {
@@ -591,13 +603,14 @@ void TreeView::AppendXml(size_t i, int indent, std::wstring& out, bool subtree_r
 }
 
 std::wstring TreeView::CurrentValue() const {
-    if (current_ < 0) return source_;
+    if (current_ < 0) return source_truncated_ ? std::wstring{} : source_;
     const size_t i = static_cast<size_t>(current_);
     const Node& n = nodes_[i];
     std::wstring out;
     if (!xml_) {
-        if (n.type == L'o' || n.type == L'a') AppendJson(i, 0, out);
-        else out = n.value;
+        if (n.type == L'o' || n.type == L'a') {
+            if ((i == 0 && truncated_) || !AppendJson(i, 0, out)) return {};
+        } else out = n.value;
         return out;
     }
     if (n.type == L'e' && !n.text.empty()) return n.text;

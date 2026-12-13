@@ -16,6 +16,9 @@ namespace {
 constexpr size_t kMaxBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxNodes = 150000;
 constexpr size_t kMaxValueChars = 400;
+// One extra character ensures a value too large for IPC is rejected as a
+// whole record, even when parsing must continue to validate the document.
+constexpr size_t kJsonFieldLimit = ipc::kPreviewMaxTableChars + 1;
 constexpr size_t kMaxSourceChars = 64u * 1024u;
 constexpr int kMaxDepth = 256;
 
@@ -32,7 +35,7 @@ void AppendEscaped(std::wstring& out, std::wstring_view text) {
         if (c == L'\\') out += L"\\\\";
         else if (c == L'\t') out += L"\\t";
         else if (c == L'\n') out += L"\\n";
-        else if (c == L'\r') continue;
+        else if (c == L'\r') out += L"\\r";
         else out += c;
     }
 }
@@ -118,8 +121,6 @@ private:
     }
     size_t Emit(int depth, wchar_t type, std::wstring key, std::wstring value) {
         if (nodes_.size() >= kMaxNodes) { truncated_ = true; return static_cast<size_t>(-1); }
-        Clip(key);
-        Clip(value);
         nodes_.push_back({depth, type, std::move(key), std::move(value), {}, 0, {}});
         return nodes_.size() - 1;
     }
@@ -128,7 +129,7 @@ private:
         while (pos_ < s_.size()) {
             const wchar_t c = s_[pos_++];
             if (c == L'"') return true;
-            if (c != L'\\') { if (out.size() <= kMaxValueChars) out += c; continue; }
+            if (c != L'\\') { if (out.size() < kJsonFieldLimit) out += c; continue; }
             if (pos_ >= s_.size()) break;
             const wchar_t e = s_[pos_++];
             wchar_t decoded = e;
@@ -156,7 +157,7 @@ private:
             }
             default: break;  // \" \\ \/ and lenient others
             }
-            if (out.size() <= kMaxValueChars) out += decoded;
+            if (out.size() < kJsonFieldLimit) out += decoded;
         }
         Fail(L"string", failure);
         return false;
@@ -212,7 +213,7 @@ private:
         if (word == L"true" || word == L"false") Emit(depth, L'b', std::move(key), std::wstring(word));
         else if (word == L"null") Emit(depth, L'z', std::move(key), L"null");
         else if (IsJsonNumber(word))
-            Emit(depth, L'n', std::move(key), std::wstring(word.substr(0, kMaxValueChars + 1)));
+            Emit(depth, L'n', std::move(key), std::wstring(word.substr(0, kJsonFieldLimit)));
         else { pos_ = start; Fail(L"value", failure); return false; }
         return true;
     }
@@ -352,8 +353,8 @@ bool ParseXml(std::wstring_view s, std::vector<Node>& nodes, Failure& failure, b
         if (s.compare(pos, 4, L"<!--") == 0) {
             const size_t end = s.find(L"-->", pos + 4);
             if (end == std::wstring_view::npos) return fail(L"comment", pos);
-            std::wstring text = Collapse(s.substr(pos + 4, end - pos - 4));
-            if (!open.empty() || !text.empty()) emit(L'c', {}, std::move(text));
+            // Only the document element may occupy the tree's single root slot.
+            if (!open.empty()) emit(L'c', {}, Collapse(s.substr(pos + 4, end - pos - 4)));
             pos = end + 3;
             continue;
         }
@@ -550,6 +551,7 @@ bool MakeTreeDocument(const std::wstring& path, std::wstring_view extension, std
     size_t written = 0;
     for (const Node& n : nodes) {
         const size_t mark = body.size();
+        if (n.key.size() + n.value.size() > budget - mark) { more = true; break; }
         body += L"N\t" + std::to_wstring(n.depth) + L'\t' + n.type + L'\t';
         AppendEscaped(body, n.key);
         body += L'\t';
@@ -560,10 +562,7 @@ bool MakeTreeDocument(const std::wstring& path, std::wstring_view extension, std
         body += L'\n';
         for (const auto& [key, value] : n.attributes) {
             body += L"A\t"; AppendEscaped(body, key); body += L'\t';
-            for (const wchar_t c : value) {
-                if (c == L'\r') body += L"\\r";
-                else AppendEscaped(body, std::wstring_view(&c, 1));
-            }
+            AppendEscaped(body, value);
             body += L'\n';
         }
         if (body.size() > budget) { body.resize(mark); more = true; break; }
@@ -575,7 +574,8 @@ bool MakeTreeDocument(const std::wstring& path, std::wstring_view extension, std
     payload += json ? L"json" : L"xml";
     payload += L'\t' + std::to_wstring(written) + L'\t' + (more ? L"1" : L"0") + L'\t';
     AppendEscaped(payload, failure.reason);
-    payload += L'\t' + std::to_wstring(line) + L'\t' + std::to_wstring(column) + L'\n';
+    payload += L'\t' + std::to_wstring(line) + L'\t' + std::to_wstring(column);
+    payload += cut || text.size() > kMaxSourceChars ? L"\t1\n" : L"\t0\n";
     payload += body;
     payload += L"X\t" + source + L'\n';
     truncated = more || cut;

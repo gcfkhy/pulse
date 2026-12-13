@@ -102,7 +102,7 @@ private:
     float ContentHeight() const noexcept;
     bool EnsureFormats(IDWriteFactory2* factory, float scale);
     std::wstring PathOf(size_t i) const;
-    void AppendJson(size_t i, int indent, std::wstring& out) const;
+    bool AppendJson(size_t i, int indent, std::wstring& out) const;
     void AppendXml(size_t i, int indent, std::wstring& out, bool subtree_root = false) const;
 
     uint64_t text_revision_ = 0;
@@ -122,7 +122,7 @@ private:
     std::weak_ptr<const std::wstring> payload_identity_;
     std::wstring payload_, source_, plain_, error_;
     uint32_t error_line_ = 0, error_column_ = 0;
-    bool xml_ = false, truncated_ = false;
+    bool xml_ = false, truncated_ = false, source_truncated_ = false;
     std::vector<Node> nodes_;
     std::vector<uint8_t> expanded_;
     std::vector<uint32_t> rows_;  // visible node indices

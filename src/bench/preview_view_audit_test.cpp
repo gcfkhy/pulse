@@ -11,7 +11,73 @@
 #include <cstdio>
 #include <cmath>
 using Microsoft::WRL::ComPtr;
-int wmain() {
+static int TreeValueTests() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::current_path() / L"bench_data" / (L"tree-values-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(dir)) return 2;
+    int failures = 0;
+    auto check = [&](bool ok, const char* label) { printf("[%s] %s\n", ok ? "PASS" : "FAIL", label); failures += !ok; };
+    pulse::ui::TreeView tree;
+    bool cut = false;
+    auto load = [&](const wchar_t* name, const std::string& text) {
+        const auto file = dir / name;
+        { std::ofstream out(file, std::ios::binary); out << text; }
+        std::wstring payload;
+        uint32_t bytes = 0;
+        pulse::ipc::PreviewTextEncoding encoding{};
+        if (!pulse::preview::MakeTreeDocument(file.wstring(), file.extension().wstring(), payload, bytes, cut, encoding)
+            || !tree.SetPayload(payload) || tree.HasError() || !tree.HasData()) return false;
+        tree.Reveal(0);
+        return true;
+    };
+    check(load(L"before.xml", R"(<?xml version="1.0"?><!-- License --><root><item>data</item></root>)") &&
+          tree.CurrentPath() == L"/root" && tree.CurrentValue().find(L"<item>") != std::wstring::npos &&
+          tree.Source().find(L"License") != std::wstring::npos, "leading XML comment remains in source without hiding the root");
+    check(load(L"after.xml", "<root><!-- inside --><item/></root><!-- after -->") &&
+          tree.CurrentPath() == L"/root" && tree.CurrentValue().find(L"inside") != std::wstring::npos &&
+          tree.CurrentValue().find(L"after") == std::wstring::npos, "only comments inside the root belong to its subtree");
+    auto select = [&](std::wstring_view text) {
+        const auto at = tree.PlainText().find(text);
+        if (at == std::wstring::npos) return false;
+        tree.Reveal(static_cast<uint32_t>(at));
+        return true;
+    };
+    check(load(L"controls.json", R"({"ke\ry":"A\rB\nC\tD\\r"})") &&
+          tree.CurrentValue().find(LR"("ke\ry": "A\rB\nC\tD\\r")") != std::wstring::npos &&
+          select(L"ke\\ry") && tree.CurrentValue() == L"A\rB\nC\tD\\r",
+          "JSON escape round trip preserves carriage returns in key and scalar");
+    check(load(L"controls.xml", "<root title=\"a&#13;b&#10;c&#9;d\"/>") &&
+          tree.CurrentValue().find(L"a&#13;b&#10;c&#9;d") != std::wstring::npos,
+          "XML attribute control characters survive the shared transport");
+    const std::wstring complete = std::wstring(450, L'A') + L'B';
+    check(load(L"long.json", "{\"key\":\"" + std::string(450, 'A') + "B\"}") && !cut && !tree.Truncated() &&
+          tree.CurrentValue().find(complete) != std::wstring::npos && select(L"key") &&
+          tree.CurrentValue() == complete && tree.PlainText().find(L'\x2026') != std::wstring::npos,
+          "long JSON scalar and parent copy in full while row stays bounded");
+    check(load(L"long-key.json", "{\"" + std::string(450, 'k') + "Z\":" + std::string(450, '9') + "}") &&
+          select(L"kkk") && tree.CurrentPath() == L"$." + std::wstring(450, L'k') + L'Z' &&
+          tree.CurrentValue() == std::wstring(450, L'9'), "long key and number retain all digits");
+    check(load(L"unicode.json", "{\"key\":\"" + std::string(399, 'a') + "\\ud83d\\ude42z\"}") &&
+          select(L"key") && tree.CurrentValue().ends_with(L"\U0001f642z") &&
+          tree.PlainText().find(static_cast<wchar_t>(0xd83d)) == std::wstring::npos,
+          "row truncation keeps the surrogate pair intact in the copied value");
+    check(load(L"source-limit.json", "{\"key\":\"" + std::string(70000, 'x') + "\"}") &&
+          !cut && !tree.Truncated() && select(L"key") && tree.CurrentValue().size() == 70000 &&
+          tree.ClearCurrent() && tree.CurrentValue().empty(),
+          "shortened source is never copied as a complete document even when the tree fits");
+    check(load(L"cut.json", "{\"ok\":{\"x\":1},\"partial\":[1,\"" +
+          std::string(pulse::ipc::kPreviewMaxTableChars, 's') + "\"]}") && cut && tree.Truncated() &&
+          tree.CurrentValue().empty() && select(L"partial") && tree.CurrentValue().empty() &&
+          select(L"ok") && tree.CurrentValue().find(L"\"x\": 1") != std::wstring::npos &&
+          tree.ClearCurrent() && tree.CurrentValue().empty(),
+          "IPC limit blocks partial subtree and source copy but keeps completed siblings");
+    fs::remove_all(dir);
+    return failures ? 1 : 0;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-values") return TreeValueTests();
     int failures = 0;
     auto check = [&](bool ok, const char* label) { printf("[%s] %s\n", ok ? "PASS" : "FAIL", label); failures += !ok; };
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
