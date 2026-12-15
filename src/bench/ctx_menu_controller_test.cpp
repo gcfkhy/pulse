@@ -113,6 +113,15 @@ bool HasRowDeep(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_
     return false;
 }
 
+// The command of a row anywhere in the menu, or 0.
+int RowCommandDeep(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_t* text) {
+    for (const auto& row : rows) {
+        if (row.text == text) return row.command;
+        if (const int child = RowCommandDeep(row.children, text)) return child;
+    }
+    return 0;
+}
+
 } // namespace
 
 #include "shell_action_routing_test.inc"
@@ -1358,6 +1367,78 @@ int wmain(int argc, wchar_t** argv) {
         controller.ExecuteShellCommand(app::CmdShellStaticBase + 1 * ipc::kStaticVerbStride, {}, {});
         Check(empty_calls == 1 && shell_verb_calls == 1 && sent_verb.starts_with(L"delegate:{DEL3}\n"),
               "other DelegateExecute background verbs still go to the shell host");
+    }
+
+    {
+        // The static verbs arrive while the menu is open (their cache was just
+        // invalidated by a registry change): the late 清空回收站 row and every
+        // row reshuffled by it run the verb they show, not the empty or older
+        // list the menu opened with.
+        using namespace pulse;
+        app::ContextMenuPrefs late_prefs;
+        late_prefs.persist = false;
+        late_prefs.menu_layout = app::MenuLayout::Full;  // these checks read the unfolded rows
+        int shell_verb_calls = 0, empty_calls = 0;
+        std::wstring sent_verb;
+        app::ContextMenuController controller;
+        app::ContextMenuController::ShellOperations ops;
+        ops.query = [](auto, HWND, bool, bool, auto) { return 303u; };
+        ops.execute_shell_verb = [&](const std::vector<std::wstring>&, const std::wstring& verb, bool) {
+            ++shell_verb_calls;
+            sent_verb = verb;
+        };
+        ops.empty_recycle_bin = [&] { ++empty_calls; };
+        controller.SetShellOperations(std::move(ops));
+        app::StaticVerb empty;
+        empty.verb = L"empty";
+        empty.display = L"清空回收站";
+        empty.delegate_clsid = L"{48527BB3-E8DE-450B-8910-8C4099CB8624}";
+        empty.reg_key = L"Directory\\Background\\shell\\empty";
+        app::StaticVerb other;
+        other.verb = L"tool";
+        other.display = L"Tool Here";
+        other.delegate_clsid = L"{DEL4}";
+        other.reg_key = L"Directory\\Background\\shell\\tool";
+        const std::vector<std::wstring> folder = { L"D:\\work\\late" };
+        const auto open_then_answer = [&](std::vector<app::StaticVerb> at_open,
+                                          std::vector<app::StaticVerb> live) {
+            if (!at_open.empty())
+                controller.CompleteStaticVerbs(ipc::kBackgroundVerbKey, std::move(at_open),
+                                               controller.cache_generation());
+            controller.StartQuery(late_prefs, nullptr, folder, true, ipc::kBackgroundVerbKey, false, {}, {});
+            controller.OpenMenu({});
+            bool changed = false;
+            controller.BuildOpenDisplay(late_prefs, {}, changed);
+            controller.CompleteStaticVerbs(ipc::kBackgroundVerbKey, std::move(live),
+                                           controller.cache_generation());
+            const uint64_t now = GetTickCount64();
+            controller.ReconcileDisplay(late_prefs, changed, now, true);
+            auto rows = controller.ReconcileDisplay(late_prefs, changed,
+                now + app::ContextMenuController::kLateBatchMs + 1, true);
+            controller.CommitDisplay(rows);
+            controller.CloseMenu();
+            return rows;
+        };
+
+        controller.InvalidateCaches();
+        auto rows = open_then_answer({}, { empty, other });
+        const int late_empty = RowCommandDeep(rows, L"清空回收站");
+        Check(late_empty != 0 && controller.ExecuteShellCommand(late_empty, {}, {}) &&
+                  empty_calls == 1 && shell_verb_calls == 0,
+              "清空回收站 row that arrived after the menu opened runs Pulse's empty");
+
+        controller.InvalidateCaches();
+        rows = open_then_answer({ other }, { empty, other });
+        const int moved_tool = RowCommandDeep(rows, L"Tool Here");
+        const int inserted_empty = RowCommandDeep(rows, L"清空回收站");
+        Check(inserted_empty != 0 && controller.ExecuteShellCommand(inserted_empty, {}, {}) &&
+                  empty_calls == 2 && shell_verb_calls == 0,
+              "清空回收站 inserted ahead of a shown static row runs Pulse's empty, not that row");
+        controller.InvalidateCaches();
+        rows = open_then_answer({ other }, { empty, other });
+        Check(moved_tool != 0 && controller.ExecuteShellCommand(RowCommandDeep(rows, L"Tool Here"), {}, {}) &&
+                  empty_calls == 2 && shell_verb_calls == 1 && sent_verb.starts_with(L"delegate:{DEL4}\n"),
+              "a shown static row shifted by a late one still runs its own verb");
     }
 
     ContextMenuFoldTests();
