@@ -467,13 +467,26 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
     if (layered)
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                              D2D1::IdentityMatrix(), a), nullptr);
-    // Right: Cancel, Apply (the keys that do the same inside them).
+    // Right: Cancel, Apply (the keys that do the same inside them), then
+    // "apply to all folders" (not for session-only groups) as a button of its
+    // own: drawn as bare text at the left it read as a caption.
     static constexpr wchar_t kEnter[] = L"Enter";
     static constexpr wchar_t kEsc[] = L"Esc";
     const float pad = 8.0f * s;   // wider than the default 8 DIP sides
+    const float gap = 8.0f * s;
     const float ok_w = painter->MeasureButtonWidth(data_.apply_text, {}, false, kEnter) + pad;
     const float cancel_w = painter->MeasureButtonWidth(data_.cancel_text, {}, false, kEsc) + pad;
-    const float right = panel_.right - 16.0f * s;
+    float right = panel_.right - 16.0f * s;
+    const bool apply_all = !data_.apply_all_text.empty() &&
+        (data_.options.empty() || data_.options[static_cast<size_t>(std::lround(Clamp(t_)))].apply_all);
+    if (apply_all) {
+        const float room = right - (panel_.left + 12.0f * s) - ok_w - cancel_w - 2.0f * gap;
+        const float w = std::min(painter->MeasureButtonWidth(data_.apply_all_text) + pad, room);
+        if (w > 40.0f * s) {
+            apply_all_rect_ = D2D1::RectF(right - w, top, right, bottom);
+            right = apply_all_rect_.left - gap;
+        }
+    }
     ok_rect_ = D2D1::RectF(right - ok_w, top, right, bottom);
     cancel_rect_ = D2D1::RectF(ok_rect_.left - 8.0f * s - cancel_w, top, ok_rect_.left - 8.0f * s, bottom);
     auto button = [&](const D2D1_RECT_F& r, const std::wstring& text, const wchar_t* key,
@@ -489,22 +502,13 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
     };
     button(cancel_rect_, data_.cancel_text, kEsc, fluent::ButtonKind::Standard, kFooterCancel);
     button(ok_rect_, data_.apply_text, kEnter, fluent::ButtonKind::Primary, kFooterApply);
-    // Left: "apply to all folders" (not for session-only groups).
-    const bool apply_all = data_.options.empty() ||
-        data_.options[static_cast<size_t>(std::lround(Clamp(t_)))].apply_all;
-    if (!data_.apply_all_text.empty() && apply_all) {
-        const float left = panel_.left + 12.0f * s;
-        const float w = std::min(painter->MeasureButtonWidth(data_.apply_all_text) + pad,
-                                 cancel_rect_.left - 12.0f * s - left);
-        if (w > 40.0f * s) {
-            apply_all_rect_ = D2D1::RectF(left, top, left + w, bottom);
-            fluent::ButtonSpec spec;
-            spec.bounds = apply_all_rect_;
-            spec.text = data_.apply_all_text;
-            spec.kind = fluent::ButtonKind::Transparent;
-            spec.state.hovered = apply_all_hot_;
-            painter->DrawButton(spec);
-        }
+    if (apply_all_rect_.right > apply_all_rect_.left) {
+        fluent::ButtonSpec spec;
+        spec.bounds = apply_all_rect_;
+        spec.text = data_.apply_all_text;
+        spec.kind = fluent::ButtonKind::Standard;
+        spec.state.hovered = apply_all_hot_;
+        painter->DrawButton(spec);
     }
     if (layered) dc->PopLayer();
 }

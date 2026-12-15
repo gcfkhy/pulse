@@ -66,6 +66,7 @@ void TestGroupWheelFooter(const std::filesystem::path& output) {
                 data.sort_controls = sort;
                 data.cancel_text = L"\u53D6\u6D88";
                 data.apply_text = L"\u5E94\u7528";
+                data.apply_all_text = L"\u5E94\u7528\u5230\u6240\u6709\u6587\u4EF6\u5939";
                 data.options.emplace_back();
                 data.options[0].name = L"\u540D\u79F0";
                 wheel.Open(std::move(data), toolbar, bounds, scale, false);
@@ -93,6 +94,50 @@ void TestGroupWheelFooter(const std::filesystem::path& output) {
                       sort ? L"sort wheel: Cancel text painted" : L"group wheel: Cancel text painted");
                 Check(captured && has_ink(image.get(), ui::GroupWheel::kFooterApply),
                       sort ? L"sort wheel: Apply text painted" : L"group wheel: Apply text painted");
+                // 应用到所有文件夹 comes after Apply, as a button like Cancel.
+                const auto bounds_of = [&](auto&& hit) {
+                    D2D1_RECT_F r{1000, 700, 0, 0};
+                    for (int y = 0; y < static_cast<int>(toolbar.top); ++y)
+                        for (int x = 0; x < 1000; ++x) {
+                            if (!hit(static_cast<float>(x), static_cast<float>(y))) continue;
+                            r.left = std::min(r.left, static_cast<float>(x));
+                            r.right = std::max(r.right, static_cast<float>(x));
+                            r.top = std::min(r.top, static_cast<float>(y));
+                            r.bottom = std::max(r.bottom, static_cast<float>(y));
+                        }
+                    return r;
+                };
+                const auto all = bounds_of([&](float x, float y) { return wheel.HitApplyAll(x, y); });
+                const auto apply = bounds_of([&](float x, float y) {
+                    return wheel.HitFooter(x, y) == ui::GroupWheel::kFooterApply; });
+                const auto cancel = bounds_of([&](float x, float y) {
+                    return wheel.HitFooter(x, y) == ui::GroupWheel::kFooterCancel; });
+                Check(all.right > all.left && apply.right > apply.left && cancel.right > cancel.left &&
+                          cancel.right < apply.left && apply.right < all.left &&
+                          all.top == apply.top && all.bottom == apply.bottom,
+                      sort ? L"sort wheel: apply-to-all follows Apply on the same row"
+                           : L"group wheel: apply-to-all follows Apply on the same row");
+                const auto pixel = [&](float x, float y) {
+                    BYTE px[4]{};
+                    const WICRect at{static_cast<INT>(x), static_cast<INT>(y), 1, 1};
+                    if (!captured || FAILED(image->CopyPixels(&at, 4, 4, px))) return -1;
+                    return px[0] + px[1] * 256 + px[2] * 65536;
+                };
+                const auto close = [](int l, int r) {
+                    if (l < 0 || r < 0) return false;
+                    for (int shift : {0, 8, 16})
+                        if (std::abs(((l >> shift) & 0xFF) - ((r >> shift) & 0xFF)) > 3) return false;
+                    return true;
+                };
+                const float mid_all = (all.top + all.bottom) * 0.5f;
+                const float mid_cancel = (cancel.top + cancel.bottom) * 0.5f;
+                const int all_fill = pixel(all.left + 4.0f, mid_all);
+                const int cancel_fill = pixel(cancel.left + 4.0f, mid_cancel);
+                const int gap_fill = pixel(all.left - 4.0f, mid_all);
+                std::wprintf(L"  fill apply-all=%06X cancel=%06X gap=%06X\n", all_fill, cancel_fill, gap_fill);
+                Check(close(all_fill, cancel_fill) && !close(all_fill, gap_fill),
+                      sort ? L"sort wheel: apply-to-all is drawn as a button, like Cancel"
+                           : L"group wheel: apply-to-all is drawn as a button, like Cancel");
                 wheel.Close();
             }
         }
