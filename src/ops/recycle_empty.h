@@ -11,6 +11,7 @@
 #include "../common/current_user_security.h"
 #include "../common/recycle_index.h"
 #include "../common/worker_thread.h"
+#include "../fs/drive_kind.h"
 #include <windows.h>
 #include <shlobj.h>
 #include <knownfolders.h>
@@ -51,20 +52,36 @@ using CancelFn = std::function<bool()>;
 using ProgressFn = std::function<void(const Progress&)>;
 
 // "\\?\X:\$Recycle.Bin\<SID>" on every local volume. Payloads are often deeper
-// than MAX_PATH (node_modules, build trees).
-inline std::vector<std::wstring> CurrentUserBinFolders() {
+// than MAX_PATH (node_modules, build trees). drive_type(root) is GetDriveTypeW;
+// dos_device(letter) the QueryDosDeviceW target, empty when unknown.
+// A subst letter (\??\D:\work) is a folder on another volume, not a volume:
+// it has no bin of its own, and its missing $Recycle.Bin used to fail the
+// whole empty before anything was deleted.
+template <class DriveType, class DosDevice>
+std::vector<std::wstring> BinFoldersFor(DWORD drives, const std::wstring& sid, DriveType drive_type,
+                                        DosDevice dos_device) {
     std::vector<std::wstring> out;
-    const std::wstring sid = CurrentUserSidString();
     if (sid.empty()) return out; // Never fall back to other users' folders.
-    const DWORD drives = GetLogicalDrives();
     for (int i = 0; i < 26; ++i) {
         if ((drives & (1u << i)) == 0) continue;
-        const wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
-        const UINT type = GetDriveTypeW(root);
+        const wchar_t letter = static_cast<wchar_t>(L'A' + i);
+        const wchar_t root[4] = {letter, L':', L'\\', 0};
+        const UINT type = drive_type(root);
         if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
+        if (!pulse::fs::SubstTargetFromDevice(dos_device(letter)).empty()) continue;
         out.push_back(std::wstring(L"\\\\?\\") + root + L"$Recycle.Bin\\" + sid);
     }
     return out;
+}
+
+inline std::vector<std::wstring> CurrentUserBinFolders() {
+    return BinFoldersFor(GetLogicalDrives(), CurrentUserSidString(),
+        [](const wchar_t* root) { return GetDriveTypeW(root); },
+        [](wchar_t letter) {
+            const wchar_t device[3] = {letter, L':', 0};
+            wchar_t target[1024]{};
+            return QueryDosDeviceW(device, target, ARRAYSIZE(target)) ? std::wstring(target) : std::wstring();
+        });
 }
 
 // Explorer's Recycle Bin views and the desktop icon refresh from these.

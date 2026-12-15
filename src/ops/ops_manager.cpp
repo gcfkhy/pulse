@@ -8254,19 +8254,20 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         result.cancelled = result.cancelled || cancelled() || recycle_empty::IsCancellation(hr);
         const HRESULT completion = recycle_empty::FinalizeResult(result, hr, bin_folders,
             verified.query, verified.items, verified.physical, cancelled);
+        // Two events: the runtime log drops any event with more than 12 fields.
         diagnostics::runtime::Event("recycle_empty_result", {{"task", task_id},
-            {"items", result.removed_items}, {"files", result.deleted_files},
+            {"bins", bin_folders.size()}, {"items", result.removed_items}, {"files", result.deleted_files},
             {"bytes", result.deleted_bytes}, {"failed", result.failed_entries},
             {"error", static_cast<uint32_t>(result.first_error)}, {"cancelled", result.cancelled},
-            {"shell_items", shell_items}, {"shell_hresult", static_cast<uint32_t>(hr)},
             {"completion_hresult", static_cast<uint32_t>(completion)},
-            {"verify_hresult", static_cast<uint32_t>(verified.query)},
+            {"elapsed_ms", GetTickCount64() - started}});
+        diagnostics::runtime::Event("recycle_empty_verify", {{"task", task_id},
+            {"shell_items", shell_items}, {"shell_hresult", static_cast<uint32_t>(hr)},
             {"initial_query_hresult", static_cast<uint32_t>(initial_query)},
-            {"attempted_shell_empty", false}, {"verify_attempts", verified.attempts},
+            {"verify_hresult", static_cast<uint32_t>(verified.query)}, {"verify_attempts", verified.attempts},
             {"verify_items_known", verified.items >= 0},
             {"verify_items", static_cast<uint64_t>(verified.items < 0 ? 0 : verified.items)},
-            {"verify_physical_error", verified.physical},
-            {"elapsed_ms", GetTickCount64() - started}});
+            {"verify_physical_error", verified.physical}});
 
         SetStatus([&](OpStatus& st) {
             st.active = false;

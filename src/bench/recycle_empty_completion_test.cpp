@@ -69,6 +69,34 @@ int main(int argc, char** argv) {
         check(cancel.attempts == 1 && verdict(cancel) == E_FAIL, "cancellation during wait stops before the next query");
         return failures ? 1 : 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--bin-folders-only") {
+        // C: and D: are volumes, Y: a subst of a D: folder, Z: a subst of a
+        // share, R: a removable volume, N: a network drive, E: unknown device.
+        const auto drive = [](wchar_t letter) { return 1u << (letter - L'A'); };
+        const DWORD drives = drive(L'C') | drive(L'D') | drive(L'E') | drive(L'N') | drive(L'R') |
+                             drive(L'Y') | drive(L'Z');
+        const auto type = [](const wchar_t* root) -> UINT {
+            return root[0] == L'N' ? DRIVE_REMOTE : root[0] == L'R' ? DRIVE_REMOVABLE : DRIVE_FIXED;
+        };
+        const auto device = [](wchar_t letter) -> std::wstring {
+            switch (letter) {
+            case L'C': return L"\\Device\\HarddiskVolume3";
+            case L'D': return L"\\Device\\HarddiskVolume5";
+            case L'R': return L"\\Device\\HarddiskVolume9";
+            case L'Y': return L"\\??\\D:\\Stock\\work\\tmp";
+            case L'Z': return L"\\??\\UNC\\server\\share";
+            default: return {};
+            }
+        };
+        const auto folders = recycle::BinFoldersFor(drives, L"S-1-5-21-1", type, device);
+        const std::vector<std::wstring> expected{L"\\\\?\\C:\\$Recycle.Bin\\S-1-5-21-1",
+            L"\\\\?\\D:\\$Recycle.Bin\\S-1-5-21-1", L"\\\\?\\E:\\$Recycle.Bin\\S-1-5-21-1",
+            L"\\\\?\\R:\\$Recycle.Bin\\S-1-5-21-1"};
+        check(folders == expected,
+            "subst letters and network drives get no bin folder; volumes and unknown devices keep theirs");
+        check(recycle::BinFoldersFor(drives, L"", type, device).empty(), "no user SID means no bin folders");
+        return failures ? 1 : 0;
+    }
     const auto root = fs::absolute(fs::path("bench_data") /
         ("empty-completion-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64())));
     fs::create_directories(root);
