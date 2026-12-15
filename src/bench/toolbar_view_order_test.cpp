@@ -37,7 +37,7 @@ int main() {
             pins.view_order = app::ToolbarViewLayoutOrder(ids);
             const auto layout = ui::MakeToolbarLayout(width*scale, scale, 0, 12*scale, 80*scale, 0,
                 expanded, 0, mask & 4 ? 90*scale : 0, mask & 1 ? 90*scale : -1,
-                mask & 2 ? 90*scale : -1, 0, ui::SelectionChipSpan(scale, 80*scale, 4), pins, true,
+                mask & 2 ? 90*scale : -1, 0, ui::SelectionChipSpan(scale, 80*scale, 4), pins, true, 0.0f, 44.0f,
                 mask & 8 ? 90*scale : -1);
             const std::array<D2D1_RECT_F, 4> rects{layout.sort, layout.filter, layout.group, layout.view};
             float previous_right = -1;
@@ -68,13 +68,13 @@ int main() {
     for (float scale : {1.0f, 1.5f}) {
         ui::ToolbarPinOptions pins;
         const auto layout = ui::MakeToolbarLayout(1400*scale, scale, 0, 12*scale, 80*scale, 0, 0, 0, 90*scale,
-            90*scale, 90*scale, 0, 0, pins, true, 90*scale);
+            90*scale, 90*scale, 0, 0, pins, true, 0.0f, 44.0f, 90*scale);
         check(layout.view.right > layout.view.left && layout.view.right < layout.sort.left &&
               layout.sort.right < layout.filter.left && layout.filter.right < layout.group.left,
             "default toolbar order is 视图, 排序, 筛选, 分组");
         // Without room for the labels the buttons shrink to icons together, 视图 included.
         const auto tight = ui::MakeToolbarLayout(760*scale, scale, 0, 12*scale, 80*scale, 0, 0, 0, 90*scale,
-            90*scale, 90*scale, 0, 0, pins, true, 90*scale);
+            90*scale, 90*scale, 0, 0, pins, true, 0.0f, 44.0f, 90*scale);
         check(tight.view.right - tight.view.left <= 90*scale + 0.01f && tight.view.right > tight.view.left &&
               tight.group.right <= tight.overflow.left,
             "视图 folds with the other buttons and stays clear of More");

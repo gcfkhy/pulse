@@ -22,7 +22,9 @@ struct Props {
     uint32_t fps_milli = 0;   // frames per 1000 s; 0 unknown
     uint64_t duration = 0;    // 100 ns; 0 unknown
     uint8_t rating = 0;       // 分级: 1-5 stars (System.Rating); 0 unrated or unknown
-    std::wstring camera, title, artist, album;
+    std::wstring camera, title, artist, album, genre, codec, lens;
+    uint32_t year = 0, bitrate = 0, sample_rate = 0, channels = 0, iso = 0;
+    uint32_t vertices = 0, faces = 0;
 };
 
 struct Job {

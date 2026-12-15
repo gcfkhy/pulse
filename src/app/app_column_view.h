@@ -58,5 +58,10 @@ bool LocateDropScrollBand(AppState& s, const ui::WindowViewModel& vm,
                           app::Tab*& tab, int& column_id, D2D1_RECT_F& list, float& max_px);
 bool ApplyDropScroll(AppState& s, app::Tab& tab, int column_id, int pane_index,
                      const ui::WindowViewModel& vm, float delta_px);
+// A layout profile's column_view: every pane of this window on (or off) at
+// once; new tabs follow the tab they are opened from. Returns true on change.
+bool SetWindowColumnLayout(AppState& s, bool on);
+// Whether the focused pane's folder shows as columns (what a profile exports).
+bool WindowColumnLayout(const AppState& s);
 
 } // namespace pulse
