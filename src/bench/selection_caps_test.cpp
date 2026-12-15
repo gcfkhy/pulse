@@ -162,6 +162,22 @@ int main() {
           !fs::IsUserModeVolumeDevice(L"\\Device\\ImDisk0") && !fs::IsUserModeVolumeDevice(L"\\Device\\Volume{") &&
           !fs::IsUserModeVolumeDevice(L""),
           "partitions, subst, RAM disks are not");
+    Check(fs::SubstTargetFromDevice(L"\\?" L"?\\D:\\Stock\\tmp") == L"D:\\Stock\\tmp" &&
+          fs::SubstTargetFromDevice(L"\\?" L"?\\d:\\") == L"d:\\" &&
+          fs::SubstTargetFromDevice(L"\\?" L"?\\UNC\\nas\\share\\dir") == L"\\\\nas\\share\\dir" &&
+          fs::SubstTargetFromDevice(L"\\?" L"?\\unc\\nas\\share") == L"\\\\nas\\share",
+          "subst targets: a folder on a drive or on a share");
+    Check(fs::SubstTargetFromDevice(L"\\Device\\HarddiskVolume5").empty() &&
+          fs::SubstTargetFromDevice(L"\\Device\\Volume{d6cc17c5-1722-4085-bce7-964f1e9f5de9}").empty() &&
+          fs::SubstTargetFromDevice(L"\\Device\\LanmanRedirector\\;Z:0000000000012345\\nas\\share").empty() &&
+          fs::SubstTargetFromDevice(L"\\?" L"?\\Volume{d6cc17c5-1722-4085-bce7-964f1e9f5de9}\\").empty() &&
+          fs::SubstTargetFromDevice(L"\\?" L"?\\").empty() && fs::SubstTargetFromDevice(L"").empty(),
+          "partitions, user-mode mounts, mapped drives are no subst");
+    Check(fs::SubstDriveName(L"D:\\Stock\\V4\\tmp") == L"tmp" && fs::SubstDriveName(L"D:\\work\\") == L"work" &&
+          fs::SubstDriveName(L"\\\\nas\\share") == L"share" && fs::SubstDriveName(L"D:\\") == L"D:\\",
+          "a subst drive is named after its folder");
+    Check(fs::SubstTarget(L"").empty() && fs::SubstTarget(L"\\\\nas\\share").empty(),
+          "no drive letter, no subst lookup");
     Check(fs::IsRemoteLikeFileSystemName(L"FUSE-rclone") && fs::IsRemoteLikeFileSystemName(L"WinFsp-FUSE") &&
           fs::IsRemoteLikeFileSystemName(L"Dokan") && fs::IsRemoteLikeFileSystemName(L"CloudDrive") &&
           fs::IsRemoteLikeFileSystemName(L"BaiduNetdiskFS") && fs::IsRemoteLikeFileSystemName(L"cbfs"),

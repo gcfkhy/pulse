@@ -149,7 +149,8 @@ void TestMemoryAccounting() {
     auto& history = extra.history.Mutable();
     auto& shell = extra.shell.Mutable();
     std::wstring* fields[] = {&extra.full_path, &history.recycle_path, &history.change_type_text,
-        &history.change_old_path, &shell.link_target, &shell.link_destination, &shell.drive_fs, &shell.shell_id};
+        &history.change_old_path, &shell.link_target, &shell.link_destination, &shell.drive_fs, &shell.drive_subst,
+        &shell.shell_id};
     constexpr size_t all_extras = sizeof(DirEntryExtra) + sizeof(DirEntryHistory) + sizeof(DirEntryShell);
     expected = sizeof(std::vector<DirEntry>) + cold->capacity() * sizeof(DirEntry) +
         all_extras + (row.name.capacity() + 1) * sizeof(wchar_t);
@@ -162,11 +163,12 @@ void TestMemoryAccounting() {
     SnapshotStore cold_store(16, 0);
     cold_store.Update(L"C:\\cold", 1, cold);
     std::cout << "MEMORY cold_actual=" << expected << " counted=" << cold_store.ResidentBytes() << '\n';
-    Check(cold_store.ResidentBytes() == expected, "SNAP-MEM all records plus eight external strings and terminators counted");
+    Check(cold_store.ResidentBytes() == expected, "SNAP-MEM all records plus nine external strings and terminators counted");
     auto large_cold = std::make_shared<std::vector<DirEntry>>(6000, row);
     const auto& copy = large_cold->front();
     const std::wstring* copied_fields[] = {&copy.full_path, &copy.recycle_path, &copy.change_type_text,
-        &copy.change_old_path, &copy.link_target, &copy.link_destination, &copy.drive_fs, &copy.shell_id};
+        &copy.change_old_path, &copy.link_target, &copy.link_destination, &copy.drive_fs, &copy.drive_subst,
+        &copy.shell_id};
     size_t per_entry = sizeof(DirEntry) + all_extras + (copy.name.capacity()+1)*sizeof(wchar_t);
     for(auto field : copied_fields) if(field->capacity()>std::wstring().capacity()) per_entry+=(field->capacity()+1)*sizeof(wchar_t);
     const size_t copied_bytes = sizeof(std::vector<DirEntry>) + 6000 * per_entry;

@@ -397,6 +397,12 @@ void ClearTextWidthCache() {
             entry.type_text += L" \u00B7 " + pulse::l10n::Get(pulse::l10n::StringId::DriveBitLockerLocked);
         else if (source.drive_type != 0 && !source.drive_fs.empty())
             entry.type_text += L" \u00B7 " + source.drive_fs;   // 本地磁盘 · NTFS
+        if (source.drive_type != 0 && !source.drive_subst.empty()) {
+            // 映射文件夹 · D:\work: a folder under another letter, not a disk.
+            entry.drive_subst = source.drive_subst;
+            entry.type_text = pulse::l10n::Get(pulse::l10n::StringId::SubstDriveType) + L" \u00B7 " +
+                              source.drive_subst;
+        }
         entry.drive_row = source.drive_type != 0;
         if (entry.link_kind != fs::LinkKind::None) entry.type_text = LinkTypeText(entry.link_kind);
         if (source.drive_type != 0 && source.drive_total > 0) {

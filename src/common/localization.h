@@ -7308,6 +7308,7 @@ enum class StringId : UINT {
     PickerRecentExcludePick = IDS_PICKER_RECENT_EXCLUDE_PICK,
     PickerRecentExcludeAddTip = IDS_PICKER_RECENT_EXCLUDE_ADD_TIP,
     MediaMixed = IDS_MEDIA_MIXED,
+    SubstDriveType = IDS_SUBST_DRIVE_TYPE,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

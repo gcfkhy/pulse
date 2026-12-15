@@ -7319,5 +7319,6 @@
 #define IDS_PICKER_RECENT_EXCLUDE_PICK                                                   8928
 #define IDS_PICKER_RECENT_EXCLUDE_ADD_TIP                                                8929
 #define IDS_MEDIA_MIXED                                                                  8930
+#define IDS_SUBST_DRIVE_TYPE                                                             8931
 
 #endif  // PULSE_STRING_IDS_H

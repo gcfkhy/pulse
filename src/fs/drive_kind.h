@@ -28,6 +28,35 @@ inline bool IsUserModeVolumeDevice(std::wstring_view target) {
                                 static_cast<int>(kPrefix.size()), TRUE) == CSTR_EQUAL;
 }
 
+// The folder a subst drive stands for, from its QueryDosDevice target:
+// `subst Y: D:\work` is \??\D:\work -> "D:\work", onto a share
+// \??\UNC\server\share -> "\\server\share". Empty for everything else
+// (partitions, VHDs, mapped network drives, user-mode mounts), which name a
+// \Device\... object instead.
+inline std::wstring SubstTargetFromDevice(std::wstring_view target) {
+    constexpr std::wstring_view kPrefix = L"\\?" L"?\\";
+    if (target.size() <= kPrefix.size() || target.substr(0, kPrefix.size()) != kPrefix) return {};
+    target.remove_prefix(kPrefix.size());
+    constexpr std::wstring_view kUnc = L"UNC\\";
+    if (target.size() > kUnc.size() &&
+        CompareStringOrdinal(target.data(), static_cast<int>(kUnc.size()), kUnc.data(),
+                             static_cast<int>(kUnc.size()), TRUE) == CSTR_EQUAL)
+        return L"\\\\" + std::wstring(target.substr(kUnc.size()));
+    const wchar_t c = target.size() >= 3 ? target[0] : 0;
+    if (!((c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z')) || target[1] != L':' || target[2] != L'\\')
+        return {};
+    return std::wstring(target);
+}
+
+// What a subst drive is called in lists: its folder's name ("tmp" for
+// D:\...\tmp, "share" for \\server\share), or the target itself for a root.
+inline std::wstring SubstDriveName(std::wstring_view target) {
+    while (target.size() > 3 && (target.back() == L'\\' || target.back() == L'/')) target.remove_suffix(1);
+    const size_t slash = target.find_last_of(L"\\/");
+    if (slash == std::wstring_view::npos || slash + 1 >= target.size()) return std::wstring(target);
+    return std::wstring(target.substr(slash + 1));
+}
+
 // File system names (GetVolumeInformationW) of user-mode / cloud mounts.
 // Only for callers that already read the volume information: asking a stuck
 // mount for it can block, the device test above cannot.
@@ -109,6 +138,17 @@ inline bool IsRemoteLikeDrive(std::wstring_view path) {
     wchar_t target[512]{};
     if (!QueryDosDeviceW(device, target, ARRAYSIZE(target))) return false;
     return IsUserModeVolumeDevice(target);  // first string = current mapping
+}
+
+// The folder behind a subst drive letter (SubstTargetFromDevice), empty for
+// a real volume. One QueryDosDeviceW: no media access.
+inline std::wstring SubstTarget(std::wstring_view path) {
+    const wchar_t letter = DriveLetterOf(path);
+    if (!letter) return {};
+    const wchar_t device[3] = {letter, L':', L'\0'};
+    wchar_t target[1024]{};
+    if (!QueryDosDeviceW(device, target, ARRAYSIZE(target))) return {};
+    return SubstTargetFromDevice(target);  // first string = current mapping
 }
 
 enum class SeekPenalty : uint8_t { Unknown = 0, Solid = 1, Spinning = 2 };

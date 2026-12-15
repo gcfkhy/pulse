@@ -9098,11 +9098,16 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         rowY += rowH + 2.0f * scale_;
                     }
                 }
-            } else if (vm.view_mode == ViewMode::Tiles && e.drive_mounted && e.drive_used < 0.0f) {
+            } else if (vm.view_mode == ViewMode::Tiles && (e.drive_mounted || !e.drive_subst.empty()) &&
+                       e.drive_used < 0.0f) {
                 // Mounted drives without capacity data retain the network hint.
                 // Available capacity uses the same bar as local drives below.
+                // A subst letter says what it maps instead of a capacity.
+                const bool subst = !e.drive_subst.empty();
                 IDWriteTextFormat* chip_fmt = compositor_->SmallFormat();
-                const std::wstring chip = l10n::Get(l10n::StringId::MountedDriveChip);
+                const std::wstring chip = l10n::Get(subst ? l10n::StringId::SubstDriveType
+                                                          : l10n::StringId::MountedDriveChip);
+                const std::wstring note = subst ? e.drive_subst : l10n::Get(l10n::StringId::MountedDriveNote);
                 const float chipH = 18.0f * scale_;
                 const float chipW = MeasureLayoutText(compositor_, compositor_->DwriteFactory(), chip_fmt, chip) +
                                     12.0f * scale_;
@@ -9117,12 +9122,10 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 // 挂载盘说明在 Auto 下使用合成器，其余模式保留原路径。
                 if (!IsHighContrast() && typography::UseLumaTextForUi())
                     DrawTextEndEllipsis(compositor_, chip_fmt, brTextSecondary_.get(),
-                        l10n::Get(l10n::StringId::MountedDriveNote), noteX, top,
-                        std::max(0.0f, nameRc.right - noteX), chipH);
+                        note, noteX, top, std::max(0.0f, nameRc.right - noteX), chipH);
                 else
                 DrawTextEndEllipsis(dc, compositor_->DwriteFactory(), chip_fmt, brTextSecondary_.get(),
-                    l10n::Get(l10n::StringId::MountedDriveNote), noteX, top,
-                    std::max(0.0f, nameRc.right - noteX), chipH);
+                    note, noteX, top, std::max(0.0f, nameRc.right - noteX), chipH);
             } else if (driveTile) {
                 // This PC tiles: name and used percent, the bar, then
                 // "75.2 GB 可用 · 共 476.6 GB" with the free size semibold.

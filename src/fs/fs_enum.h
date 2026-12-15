@@ -34,6 +34,7 @@ struct DirEntryShell {
     uint64_t drive_total = 0;
     uint64_t drive_free = 0;
     std::wstring drive_fs;
+    std::wstring drive_subst;
     std::wstring shell_id;
 };
 
@@ -135,6 +136,9 @@ struct DirEntry {
     PULSE_DIR_ENTRY_EXTRA(shell, uint64_t, drive_free)
     // "This PC" rows: the volume's file system (NTFS, exFAT, ...); empty = unknown.
     PULSE_DIR_ENTRY_EXTRA(shell, std::wstring, drive_fs)
+    // "This PC" rows: the folder a subst drive letter maps (fs::SubstTarget);
+    // empty for a real volume. Such a row carries no capacity of its own.
+    PULSE_DIR_ENTRY_EXTRA(shell, std::wstring, drive_subst)
     // Phone rows (pulse:device:): the item's shell parsing name, so the
     // shell host can run Explorer's own verbs on it. Empty elsewhere.
     PULSE_DIR_ENTRY_EXTRA(shell, std::wstring, shell_id)

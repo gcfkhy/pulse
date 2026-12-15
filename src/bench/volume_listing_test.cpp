@@ -11,11 +11,13 @@ std::atomic<DWORD> fixture_logical{Bit(L'E') | Bit(L'F') | Bit(L'G')};
 std::atomic<DWORD> optical_error{ERROR_NOT_READY};
 HANDLE entered = nullptr, resume_probe = nullptr;
 std::atomic<bool> hold_e{false};
+std::atomic<int> subst_volume_reads{0};
 DWORD WINAPI Logical() { return fixture_logical; }
 UINT WINAPI Type(LPCWSTR root) {
     return root[0] == L'F' ? DRIVE_CDROM : (root[0] == L'E' ? DRIVE_REMOVABLE : DRIVE_FIXED);
 }
 BOOL WINAPI Volume(LPCWSTR root, LPWSTR name, DWORD, LPDWORD, LPDWORD, LPDWORD, LPWSTR, DWORD) {
+    if (root[0] == L'H') ++subst_volume_reads;
     if (root[0] == L'E' && hold_e) {
         SetEvent(entered);
         WaitForSingleObject(resume_probe, 5000);
@@ -27,7 +29,13 @@ BOOL WINAPI Volume(LPCWSTR root, LPWSTR name, DWORD, LPDWORD, LPDWORD, LPDWORD, 
     return TRUE;
 }
 BOOL WINAPI Space(LPCWSTR, PULARGE_INTEGER, PULARGE_INTEGER, PULARGE_INTEGER) { return FALSE; }
-DWORD WINAPI Device(LPCWSTR, LPWSTR, DWORD) { return 0; }
+// H: is `subst H: D:\work\tmp`; every other letter has no DOS-device answer.
+DWORD WINAPI Device(LPCWSTR name, LPWSTR target, DWORD size) {
+    static constexpr wchar_t kSubst[] = L"\\?" L"?\\D:\\work\\tmp\0";
+    if (!name || name[0] != L'H' || size < ARRAYSIZE(kSubst)) return 0;
+    wmemcpy(target, kSubst, ARRAYSIZE(kSubst));
+    return ARRAYSIZE(kSubst);
+}
 }
 #define GetLogicalDrives Logical
 #define GetDriveTypeW Type
@@ -107,5 +115,20 @@ int main() {
     check(List() == (e | g), "generic disappearance suppresses stale This PC listings");
     presence.Notify(0, f);
     check(List() == (e | f | g), "explicit arrival restores optical slot");
+
+    fixture_logical = e | f | g | Bit(L'H');
+    std::vector<DirEntry> rows;
+    EnumerateDirectory({}, rows);
+    const DirEntry* mapped = nullptr;
+    for (const auto& row : rows)
+        if (DriveLetterBit(row.full_path) == Bit(L'H')) mapped = &row;
+    check(mapped && mapped->name == L"tmp (H:)" && mapped->drive_subst == L"D:\\work\\tmp",
+          "subst letter is listed as the folder it maps");
+    check(mapped && mapped->drive_total == 0 && mapped->drive_free == 0 && mapped->drive_fs.empty() &&
+              !mapped->drive_remote_like && subst_volume_reads == 0,
+          "subst letter shows no capacity and never probes the host volume");
+    for (const auto& row : rows)
+        if (DriveLetterBit(row.full_path) == e)
+            check(row.drive_subst.empty() && row.name == L"Fixture (E:)", "a real volume keeps its label");
     return pass ? 0 : 1;
 }

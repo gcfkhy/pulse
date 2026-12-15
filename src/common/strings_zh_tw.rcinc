@@ -7296,4 +7296,5 @@ BEGIN
     IDS_PICKER_RECENT_EXCLUDE_PICK "選擇要從「最近使用」中排除的資料夾"
     IDS_PICKER_RECENT_EXCLUDE_ADD_TIP "新增要從「最近使用」中排除的資料夾"
     IDS_MEDIA_MIXED "混合媒體"
+    IDS_SUBST_DRIVE_TYPE "對應資料夾"
 END

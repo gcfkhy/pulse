@@ -75,7 +75,8 @@ size_t SnapshotStore::SnapshotBytes(const std::wstring& key, const SnapshotPtr& 
         if (extra.shell) {
             const auto& shell = extra.shell.Get();
             bytes += sizeof(shell) + StringHeapBytes(shell.link_target) + StringHeapBytes(shell.link_destination) +
-                StringHeapBytes(shell.drive_fs) + StringHeapBytes(shell.shell_id);
+                StringHeapBytes(shell.drive_fs) + StringHeapBytes(shell.drive_subst) +
+                StringHeapBytes(shell.shell_id);
         }
     }
     return bytes;

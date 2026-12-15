@@ -1165,6 +1165,12 @@ static void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives, bool 
         entry.danger = false;
         entry.drive_locked = false;
         if (local_only && (entry.drive_type != DRIVE_FIXED || fs::IsRemoteLikeDrive(entry.path))) continue;
+        if (!fs::SubstTarget(entry.path).empty()) {
+            // A subst letter is a folder: no bar of the host volume's space.
+            entry.detail = l10n::Get(l10n::StringId::SubstDriveType);
+            entry.used_ratio = -1.0f;
+            continue;
+        }
         if (!GetDiskFreeSpaceExW(entry.path.c_str(), &free_bytes, &total_bytes, nullptr)) {
             entry.drive_locked = fs::IsBitLockerLockedError(GetLastError());
             continue;
@@ -1187,7 +1193,9 @@ static std::vector<SidebarEntry> BrowserDriveEntries(DWORD* optical_slots, bool 
         if (local_only && type == DRIVE_CDROM) fallback = l10n::StringId::CDDrive;
         else if (local_only && type == DRIVE_REMOVABLE) fallback = l10n::StringId::RemovableDisk_2;
         else if (local_only && type == DRIVE_REMOTE) fallback = l10n::StringId::NetworkDrive;
-        e.label = fs::DriveLabel(root[0], volName, l10n::Get(fallback)) +
+        const std::wstring mapped = fs::SubstTarget(root);
+        e.label = (mapped.empty() ? fs::DriveLabel(root[0], volName, l10n::Get(fallback))
+                                  : fs::SubstDriveName(mapped)) +
                   L" (" + root[0] + L":)";
         e.glyph = L"\xE7F1"; // HardDrive (Segoe Fluent Icons)
         e.fallback = L"Drive";

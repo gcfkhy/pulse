@@ -471,11 +471,19 @@ std::wstring DriveLabel(wchar_t letter, const std::wstring& volume_label, const 
 // the app layer can navigate/open without joining parent+name.
 static void EnumerateThisPc(std::vector<DirEntry>& out, const std::atomic<bool>* cancelled) {
     const DWORD drives = GetLogicalDrives() & ~RemovedDriveLetters();
+    // A subst letter is a folder on another volume: listed as that folder,
+    // without the host volume's label and capacity, so it reads as no disk.
+    std::array<std::wstring, 26> subst;
+    for (int i = 0; i < 26; ++i) {
+        const wchar_t root[4] = { static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0' };
+        if (drives & (1u << i)) subst[static_cast<size_t>(i)] = SubstTarget(root);
+    }
     auto probe = std::make_shared<DriveMediaProbe>();
     std::array<bool, 26> started{};
     int pending = 0;
     for (int i = 0; i < 26; ++i) {
-        if (!(drives & (1u << i)) || drive_media_busy[i].exchange(true)) continue;
+        if (!(drives & (1u << i)) || !subst[static_cast<size_t>(i)].empty() ||
+            drive_media_busy[i].exchange(true)) continue;
         try {
             std::thread([probe, i] {
                 const wchar_t root[4] = { static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0' };
@@ -514,9 +522,12 @@ static void EnumerateThisPc(std::vector<DirEntry>& out, const std::atomic<bool>*
         const UINT type = GetDriveTypeW(root);
         if (type == DRIVE_NO_ROOT_DIR || (RemovedDriveLetters() & (1ul << i)) ||
             (media && EmptyOpticalDrive(type, media->volume_error))) continue;
+        const std::wstring& mapped = subst[static_cast<size_t>(i)];
         DirEntry e;
-        e.name = (media && !media->label.empty() ? media->label : l10n::Get(l10n::StringId::LocalDisk)) +
+        e.name = (!mapped.empty() ? SubstDriveName(mapped)
+                  : media && !media->label.empty() ? media->label : l10n::Get(l10n::StringId::LocalDisk)) +
                  L" (" + root[0] + L":)";
+        if (!mapped.empty()) e.drive_subst = mapped;
         e.full_path = NormalizePath(root);
         e.is_dir = true;
         e.attrs = FILE_ATTRIBUTE_DIRECTORY;

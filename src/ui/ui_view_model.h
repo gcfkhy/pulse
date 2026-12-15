@@ -154,6 +154,7 @@ struct ListEntryView {
     uint32_t drive_space_bold_start = 0;
     uint32_t drive_space_bold_length = 0;
     bool drive_mounted = false;  // This PC: mapped / user-mode mount (网络盘 chip in tiles)
+    std::wstring drive_subst;    // This PC: the folder a subst letter maps (映射文件夹 chip); empty = a volume
     uint32_t launcher_rgb = 0;   // This PC program icon (网盘程序入口): brand tint, 0 = not one
     uint8_t net_kind = 0;        // pulse:networks device row: 1 PC, 2 NAS, 3 Mac (own icon), 0 = not one
     // This PC phone: fs::kPcDevice* bits (0 = not a phone) and one capacity
@@ -619,7 +620,7 @@ struct SidebarItem {
     int count = 0;
     std::wstring path;
     bool is_drive = false;
-    float used_ratio = 0.0f;       // For drives: 0..1.
+    float used_ratio = 0.0f;       // For drives: 0..1; negative = no bar (a subst letter).
     uint64_t free_bytes = ~uint64_t{0};  // For drives: bytes left (all ones = unknown).
     uint64_t total_bytes = 0;            // For drives: capacity (0 = unknown).
     // Two bands (v7 位置): a drive on one ordinary row with a 44 DIP usage bar;

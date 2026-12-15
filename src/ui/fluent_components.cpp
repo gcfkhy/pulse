@@ -3548,9 +3548,10 @@ void Painter::DrawDriveSidebarItem(const DriveSidebarItemSpec& spec) {
              CaptionFormat(), spec.state.enabled ? CapacityInk(level) : theme_->text_disabled,
              HorizontalAlignment::Right);
 
+    // A negative capacity has no bar at all (a subst letter is a folder).
     const auto track = D2D1::RectF(text_left, content.bottom - Px(5.0f), content.right,
                                    content.bottom);
-    DrawCapacityBar(track, spec.capacity, bar_color, 1.0f, spec.free_bytes);
+    if (spec.capacity >= 0.0f) DrawCapacityBar(track, spec.capacity, bar_color, 1.0f, spec.free_bytes);
     if (spec.state.keyboard_focus) {
         DrawFocusRing(spec.bounds, radius);
     }
