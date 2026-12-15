@@ -644,10 +644,14 @@ void LayoutPanel::LayoutSheet() {
     sheet_section_y_[2] = y;
     y += kSectionDip * s;
     const float tile_w = (right - left - 3 * kToggleGapDip * s) / 4;
+    int slot = 0;
     for (int i = 0; i < kLayoutPanelToggleCount; ++i) {
-        const float x = left + (i % 4) * (tile_w + kToggleGapDip * s);
-        const float ty = y + (i / 4) * (kToggleDip + kToggleGapDip) * s;
+        // This build has no staging tray: no tile for it (FlipLayoutToggle ignores it).
+        if (i == static_cast<int>(LayoutPanelToggle::Tray)) { toggle_rc_[static_cast<size_t>(i)] = {}; continue; }
+        const float x = left + (slot % 4) * (tile_w + kToggleGapDip * s);
+        const float ty = y + (slot / 4) * (kToggleDip + kToggleGapDip) * s;
         toggle_rc_[static_cast<size_t>(i)] = D2D1::RectF(x, ty, x + tile_w, ty + kToggleDip * s);
+        ++slot;
     }
     y += (2 * kToggleDip + kToggleGapDip) * s;
     // 隐藏的区块: one chip per part that is off, flowing onto new lines.
@@ -1718,6 +1722,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     }
     // 显示 tiles (as the flyout).
     for (int i = 0; i < kLayoutPanelToggleCount; ++i) {
+        if (i == static_cast<int>(LayoutPanelToggle::Tray)) continue;
         const D2D1_RECT_F rc = toggle_rc_[static_cast<size_t>(i)];
         const bool on = state_.toggles[static_cast<size_t>(i)];
         const bool hot = hover_.kind == HitKind::Toggle && hover_.index == i;
@@ -1861,7 +1866,8 @@ LayoutPanel::Hit LayoutPanel::HitTestSheet(float x, float y) const {
             return {HitKind::Size, k, SizeValueAt(k, x)};
     }
     for (int i = 0; i < kLayoutPanelToggleCount; ++i)
-        if (InsideRect(toggle_rc_[static_cast<size_t>(i)], x, y)) return {HitKind::Toggle, i, -1};
+        if (i != static_cast<int>(LayoutPanelToggle::Tray) && InsideRect(toggle_rc_[static_cast<size_t>(i)], x, y))
+            return {HitKind::Toggle, i, -1};
     for (int i = 0; i < part_count_; ++i)
         if (InsideRect(part_rc_[static_cast<size_t>(i)], x, y))
             return {HitKind::Part, static_cast<int>(parts_[static_cast<size_t>(i)]), -1};
