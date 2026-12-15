@@ -54,7 +54,7 @@ $testNames = @('pulse_rename_ops_test', 'pulse_child_edit_test', 'pulse_localiza
     # AI & Dialog enhancement packs: catalog/install, JSON, broker, tools, MCP over real pipes.
     'pulse_ai_pack_test', 'pulse_dialog_pack_test', 'pulse_ai_json_test', 'pulse_ai_broker_test', 'pulse_ai_tools_test', 'pulse_ai_mcp_test')
 $testTargets = (@('pulse', 'pulse_index_engine_test', 'pulse_index_host_stress',
-    'pulse_preview_test', 'pulse_preview_handler_probe', 'pulse_playback_controls_test', 'pulse_ops_test',
+    'pulse_preview_test', 'pulse_preview_handler_probe', 'pulse_preview_view_audit_test', 'pulse_playback_controls_test', 'pulse_ops_test',
     'pulse_content_paging_test') + $testNames) -join ' '
 $testConfiguration = '-DPULSE_WITH_SELFTEST=ON -DPULSE_BUILD_PROGRESS_UI_TESTS=ON'
 if ($SkipTests) {
@@ -99,6 +99,10 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { Record-ReleaseTestFailure 'Vector preview regression failed' }
     & (Join-Path $build 'pulse_preview_handler_probe.exe') --cooldown-test
     if ($LASTEXITCODE -ne 0) { Record-ReleaseTestFailure 'Preview provider cooldown regression failed' }
+    # Its fixtures go under bench_data in the working directory (the repo root).
+    New-Item -ItemType Directory -Path (Join-Path $repo 'bench_data') -Force | Out-Null
+    & (Join-Path $build 'pulse_preview_view_audit_test.exe') --tree-values
+    if ($LASTEXITCODE -ne 0) { Record-ReleaseTestFailure 'JSON/XML tree value transport regression failed' }
     foreach ($mode in @('--startup-stop', '--shell-roundtrip')) {
         & (Join-Path $build 'pulse_rename_ops_test.exe') $mode
         if ($LASTEXITCODE -ne 0) { Record-ReleaseTestFailure "Rename lifecycle check $mode failed" }

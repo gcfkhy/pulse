@@ -418,12 +418,15 @@ public:
     size_t Remaining() const noexcept { return full_ ? 0u : budget_ - data_.size(); }
     void MarkFull() noexcept { full_ = true; }
 
+    // complete (JSON): key and value go out in full, carriage returns kept, or
+    // the whole record is dropped; the UI clips the row and copies the value.
     size_t Add(int depth, wchar_t type, std::wstring_view key, std::wstring_view value,
-               std::wstring_view attributes = {}) {
+               std::wstring_view attributes = {}, bool complete = false) {
         ++nodes_;
         if (full_) return kMissing;
         const size_t mark = data_.size();
-        if (type == L'e' && key.size() > Remaining()) {
+        if ((type == L'e' && key.size() > Remaining()) ||
+            (complete && key.size() + value.size() > Remaining())) {
             full_ = true;
             return kMissing;
         }
@@ -433,9 +436,11 @@ public:
         data_.push_back(type);
         data_.push_back(L'\t');
         if (type == L'e') data_.append(key); // XML names cannot contain protocol escapes.
+        else if (complete) AppendTreeEscaped(data_, key, true);
         else AppendTreeValue(data_, key);
         data_.push_back(L'\t');
-        AppendTreeValue(data_, value);
+        if (complete) AppendTreeEscaped(data_, value, true);
+        else AppendTreeValue(data_, value);
         data_.push_back(L'\t');
         const size_t count_at = data_.size();
         data_ += L"0\t";
@@ -611,13 +616,14 @@ private:
             truncated_ = true;
             return TreeBody::kMissing;
         }
-        return nodes_.Add(depth, type, key, value);
+        return nodes_.Add(depth, type, key, value, {}, true);
     }
 
     bool String(std::wstring_view& out, std::wstring& decoded_text, TreeFailure& failure) {
         size_t start = ++pos_; // opening quote
         bool escaped = false;
-        const size_t limit = nodes_.size() < max_nodes_ && nodes_.Remaining() ? kMaxTreeValueChars + 1u : 0u;
+        // One past the room left, so a string that cannot fit is dropped whole.
+        const size_t limit = nodes_.size() < max_nodes_ && nodes_.Remaining() ? nodes_.Remaining() + 1u : 0u;
         while (pos_ < s_.size()) {
             const wchar_t c = s_[pos_++];
             if (c != L'"' && c != L'\\') continue;
@@ -1382,7 +1388,9 @@ inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view f
     out_payload += use_xml ? L"xml" : L"json";
     out_payload += L'\t' + std::to_wstring(written) + L'\t' + (more ? L"1" : L"0") + L'\t';
     AppendTreeEscaped(out_payload, failure.reason);
-    out_payload += L'\t' + std::to_wstring(err_line) + L'\t' + std::to_wstring(err_col) + L'\n';
+    out_payload += L'\t' + std::to_wstring(err_line) + L'\t' + std::to_wstring(err_col);
+    // X holds only a prefix: the UI must not copy it as the whole document.
+    out_payload += opts.input_cut || prefix < text.size() ? L"\t1\n" : L"\t0\n";
     if (parsed) nodes.AppendTo(out_payload, source.size());
     out_payload += L"X\t";
     out_payload += source;
