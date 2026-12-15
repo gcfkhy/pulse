@@ -260,7 +260,7 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
 // Pulse 助手 toggles the assistant.
 void PressTitleButton(AppState& state, ui::HitTestResult::Region region) {
     if (region == ui::HitTestResult::TitleAiButton) AiAssistantToggle(state);
-    else if (region == ui::HitTestResult::TitleLayoutButton) {
+    else if (region == ui::HitTestResult::TitleLayoutButton || region == ui::HitTestResult::ThemeToggle) {
         POINT cursor{};
         GetCursorPos(&cursor);
         POINT top{0, static_cast<LONG>(state.renderer.TitleBarHeight() + 4.0f * state.scale)};
@@ -2878,8 +2878,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         }
         if (hit.region == ui::HitTestResult::ThemeToggle || hit.region == ui::HitTestResult::TitleLayoutButton ||
             hit.region == ui::HitTestResult::TitleAiButton) {
-            if (hit.region == ui::HitTestResult::ThemeToggle) ToggleTheme(*s);
-            else PressTitleButton(*s, hit.region);
+            PressTitleButton(*s, hit.region);
             return 0;
         }
         if (hit.region == ui::HitTestResult::WindowManageButton) {
