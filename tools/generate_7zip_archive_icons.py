@@ -1,4 +1,4 @@
-"""Render the 7-Zip archive icon styles from archive_icon_styles_mockup.html into .ico files.
+"""Render the 7-Zip archive icon styles from design/mockups/archive_icon_styles_mockup.html into .ico files.
 
 Each style becomes <ext>.ico under extensions/7zip/icons (「文档」 in the folder itself, the others in
 icons/<style>/), with frames 16-256 px; 16/20/24 px use the simplified art. Requires Edge and Pillow.
@@ -13,7 +13,7 @@ import tempfile
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-MOCKUP = ROOT / "archive_icon_styles_mockup.html"
+MOCKUP = ROOT / "design" / "mockups" / "archive_icon_styles_mockup.html"
 STYLES = ("doc", "folder", "color")
 SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 256]
 NAMES = ["zip", "zipx", "7z", "rar", "tar", "gz", "xz", "bz2", "lzma", "z", "cab", "lzh", "lha", "arj", "cpio"]
