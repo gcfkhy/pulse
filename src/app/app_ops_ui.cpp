@@ -358,6 +358,24 @@ ui::ConfirmDialogSpec BuildRecycleDeleteConfirm(const std::vector<std::wstring>&
 
 static void DeleteDeviceSelection(AppState& s, const app::Tab& tab);
 
+namespace {
+// Recycle Bin view: the $R / $I paths of each permanent delete still queued or
+// running, by task. Their rows stay listed until the task ends and the view
+// reloads, so another Del there would queue them again, and that second task
+// finds them gone and reports every item failed. UI thread only.
+using PurgingRecycleTasks = std::unordered_map<uint64_t, std::unordered_set<std::wstring>>;
+PurgingRecycleTasks& PurgingRecycleItems(const ops::OpsManager& manager) {
+    static std::unordered_map<const ops::OpsManager*, PurgingRecycleTasks> by_manager;
+    return by_manager[&manager];
+}
+
+bool RecycleItemPurging(const ops::OpsManager& manager, const std::wstring& path) {
+    const std::wstring key = path::FoldedKey(path);
+    const auto& tasks = PurgingRecycleItems(manager);
+    return std::any_of(tasks.begin(), tasks.end(), [&](const auto& task) { return task.second.contains(key); });
+}
+}
+
 void DeleteSelected(AppState& s, bool permanent) {
     if(DeferContentSelection(s,[=](AppState& v){DeleteSelected(v,permanent);})) return;
     app::Tab* tab = ActiveTab(s);
@@ -370,7 +388,7 @@ void DeleteSelected(AppState& s, bool permanent) {
             for (int index : tab->SelectedIndices()) {
                 if (index < 0 || index >= static_cast<int>(tab->EntryCount())) continue;
                 const fs::DirEntry& entry = tab->EntryAt(static_cast<size_t>(index));
-                if (entry.recycle_path.empty()) continue;
+                if (entry.recycle_path.empty() || RecycleItemPurging(s.ops, entry.recycle_path)) continue;
                 ++item_count;
                 paths.push_back(entry.recycle_path);
                 const std::wstring index_path = fs::RecycleIndexPath(entry.recycle_path);
@@ -387,10 +405,13 @@ void DeleteSelected(AppState& s, bool permanent) {
         confirm.confirm_text = l10n::Get(l10n::StringId::PermanentDelete);
         confirm.danger = true;
         if (!ui::ShowConfirmDialog(s.hwnd, confirm, s.darkMode, s.accentColor)) return;
+        std::unordered_set<std::wstring> keys;
+        for (const auto& path : paths) keys.insert(path::FoldedKey(path));
         ops::OpRequest req;
         req.type = ops::OpType::RealDelete;
         req.sources = std::move(paths);
-        s.ops.Submit(std::move(req));
+        if (const uint64_t task = s.ops.Submit(std::move(req)))
+            PurgingRecycleItems(s.ops)[task] = std::move(keys);
         return;
     }
     // Network view: Del removes the selected pins, never the shares behind
@@ -481,6 +502,7 @@ void NoteDeleteCompletion(AppState& s, const ops::CompletedOperation& completed)
 }
 
 void NoteDeleteFinished(AppState& s, const ops::FinishedTask& done) {
+    if (done.type == ops::OpType::RealDelete) PurgingRecycleItems(s.ops).erase(done.task_id);
     if (done.type != ops::OpType::RecycleDelete && done.type != ops::OpType::RealDelete) {
         // Anything else (the undo itself, a later copy...) ends the slide-out
         // hold, and the snack's Undo would no longer undo the delete.
