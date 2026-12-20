@@ -5,6 +5,7 @@
 #include "../common/windows_compat.h"
 #include "../common/localization.h"
 #include "../ui/file_operation_dialog.h"
+#include "../ops/operation_receipt.h"
 
 #include <windows.h>
 #include <gdiplus.h>
@@ -178,6 +179,9 @@ int wmain(int argc, wchar_t** argv) {
     for (int i = 0; i < 11; ++i)
         many.paths.push_back(MakeFile(dir, (L"photo_" + std::to_wstring(i) + L".jpg").c_str(), 200 * 1024));
     many.offer_recycle = true;
+    // As the delete preflight does: the dialog sizes and totals the items
+    // only from what was read before it opened.
+    for (const auto& path : many.paths) many.metadata.push_back(pulse::ops::receipt::Read(path));
 
     WNDCLASSW owner_class{};
     owner_class.lpfnWndProc = DefWindowProcW;
@@ -194,6 +198,7 @@ int wmain(int argc, wchar_t** argv) {
     Check(Run(owner, many, true) == PermanentDeleteChoice::Recycle, "Tab, Enter moves to the Recycle Bin");
     pulse::ui::PermanentDeleteInfo one;
     one.paths.push_back(many.paths[2]);
+    one.metadata.push_back(many.metadata[2]);
     one.no_recycle_bin = true;
     g_scenario = 2;
     Check(Run(owner, one, false) == PermanentDeleteChoice::Cancel, "Escape cancels");

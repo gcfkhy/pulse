@@ -1833,8 +1833,8 @@ private:
 // Permanent delete: the question as the
 // headline, why it can't be undone under it (a warning line with the reason
 // where there is no Recycle Bin), the first three items in a bordered list
-// with "and N more", then 改为移到回收站 · 取消 · 永久删除. Enter deletes; a
-// focus ring shows only once the keyboard moves focus.
+// with "and N more", then 改为移到回收站 · 取消 · 永久删除. Enter deletes: the
+// delete button starts focused, its ring shown.
 class PermanentDeleteWindow {
 public:
     PermanentDeleteChoice Show(HWND owner, const PermanentDeleteInfo& info, bool dark, D2D1_COLOR_F accent) {
@@ -2156,7 +2156,9 @@ private:
             painter_.SetScale(scale_);
             CreateFormats();
             ImmAssociateContextEx(hwnd_, nullptr, 0);
-            focus_ = FocusCount() - 2; // Cancel, with or without the Recycle alternative
+            // The delete button, ringed, so Enter deletes as Explorer's
+            // Shift+Delete prompt does (Shift+Delete, Enter in one motion).
+            focus_ = FocusCount() - 1;
             keyboard_focus_ = true;
             return 0;
         case WM_NCCALCSIZE:
