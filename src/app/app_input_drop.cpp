@@ -502,6 +502,22 @@ static bool HasNonPinnableTempOrPlaceholder(const AppState&, const std::vector<s
     });
 }
 
+// What a drop on the sidebar's 回收站 may delete: file-system items that are
+// neither a volume or share root nor already in a Recycle Bin. A phone's items,
+// archive rows and an archive manager's temporary extraction are not files
+// the user means to throw away.
+static bool RecycleDropSources(const AppState& s, const std::vector<std::wstring>& sources) {
+    if (sources.empty() || ShellItemDrag(sources) || HasNonPinnableTempOrPlaceholder(s, sources)) return false;
+    static const std::wstring bin = path::FoldedKey(L"\\$Recycle.Bin\\");
+    return std::all_of(sources.begin(), sources.end(), [](const std::wstring& source) {
+        const std::wstring plain = path::StripExtendedPathPrefix(source);
+        const bool absolute = plain.size() > 3 &&
+            ((plain[1] == L':' && (plain[2] == L'\\' || plain[2] == L'/')) || plain.starts_with(L"\\\\"));
+        return absolute && !fs::IsVirtualPath(plain) && !IsVfsFolder(plain) && !PathIsRootW(plain.c_str()) &&
+               path::FoldedKey(plain).find(bin) == std::wstring::npos;
+    });
+}
+
 static bool StageExternalSourcesOrReport(AppState& s,
                                          const std::vector<std::wstring>& sources,
                                          bool external_drag,
@@ -1221,6 +1237,28 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
         if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
         return DROPEFFECT_NONE;
     } else if (hit.region == ui::HitTestResult::SidebarItem && !hit.path.empty()) {
+        if (hit.path == app::MakeRecyclePath()) {
+            // Into the Recycle Bin, as on Explorer's bin; Shift deletes
+            // permanently. Always a move, from a source that allows one.
+            if (!file_sources || !(allowed & DROPEFFECT_MOVE) || !RecycleDropSources(s, sources))
+                return RejectDropTarget(s);
+            s.dropDestDir = hit.path;
+            s.dropSidebar = hit.index;
+            s.springRow = -1;
+            if (key_state & MK_SHIFT) {
+                s.dropBadge = l10n::Get(l10n::StringId::PermanentDelete);
+            } else {
+                wchar_t badge[512]{};
+                swprintf_s(badge, l10n::Get(l10n::StringId::DragHintMoveFormat).c_str(),
+                           l10n::Get(l10n::StringId::RecycleBin).c_str());
+                s.dropBadge = badge;
+            }
+            s.dropBadgeMove = true;
+            s.dropBadgeX = (float)pt.x;
+            s.dropBadgeY = (float)pt.y;
+            InvalidateRect(s.hwnd, nullptr, FALSE);
+            return DROPEFFECT_MOVE;
+        }
         if (hit.path.starts_with(L"pulse:tag:")) {
             if (!file_sources) return RejectDropTarget(s);
             if (!(allowed & DROPEFFECT_COPY)) return DROPEFFECT_NONE;
@@ -1598,6 +1636,20 @@ DWORD DropExecute(AppState& s, const std::vector<std::wstring>& sources,
         s.places.SetQuickAccessPinned(folders, true);
         InvalidateRect(s.hwnd, nullptr, FALSE);
         return effect;  // nothing is copied; the source keeps its files
+    }
+
+    if (dest == app::MakeRecyclePath()) {
+        // Dropped on 回收站: deleted as Del (Shift: Shift+Del) deletes them,
+        // with its confirmation and undo. The delete runs as a Pulse task, so
+        // the MOVE goes back as an optimized move: the source deletes nothing.
+        if (effect != DROPEFFECT_MOVE || !RecycleDropSources(s, sources)) return DROPEFFECT_NONE;
+        std::vector<std::wstring> paths;
+        paths.reserve(sources.size());
+        for (const auto& source : sources) paths.push_back(fs::NormalizePath(source));
+        std::erase_if(paths, [](const std::wstring& path) { return path.empty(); });
+        if (paths.size() != sources.size() || !DeletePaths(s, std::move(paths), (key_state & MK_SHIFT) != 0))
+            return DROPEFFECT_NONE;
+        return DROPEFFECT_MOVE;
     }
 
     if (dest.starts_with(L"pulse:tags:")) {
