@@ -164,12 +164,17 @@ int main() {
     Check(Classify(Make(4, 0, 0, 0)) == Kind::Mixed, "four photos are too few for a photo folder: mixed");
     Check(Classify(Make(5, 0, 0, 0)) == Kind::Photo, "five photos make a photo folder");
     Check(Classify(Make(6, 0, 0, 4)) == Kind::Photo, "60% photos is enough");
-    Check(Classify(Make(5, 0, 0, 4)) == Kind::Mixed, "55% photos is not a photo folder: mixed");
+    Check(Classify(Make(5, 0, 0, 4)) == Kind::None, "55% photos is not a media folder");
     Check(Classify(Make(0, 12, 0, 3)) == Kind::Music, "a music folder with cover and cue files");
     Check(Classify(Make(0, 0, 7, 2)) == Kind::Video, "a video folder");
     Check(Classify(Make(4, 4, 4, 0)) == Kind::Mixed, "a mix with no majority: mixed");
-    Check(Classify(Make(0, 0, 1, 0)) == Kind::Mixed && Classify(Make(0, 0, 3, 8)) == Kind::Mixed,
-          "a folder with a few videos still offers 分级 / 时长");
+    Check(Classify(Make(0, 0, 1, 0)) == Kind::Mixed && Classify(Make(0, 0, 2, 1)) == Kind::Mixed,
+          "a folder of a few videos shows 分级 / 时长");
+    Check(Classify(Make(2, 0, 0, 11, 13)) == Kind::None && Classify(Make(0, 0, 3, 8)) == Kind::None &&
+              Classify(Make(1, 0, 0, 1)) == Kind::None,
+          "a few media files among other files: no 分级 / 时长");
+    Check(Classify(Make(2, 0, 1, 2)) == Kind::Mixed && Classify(Make(2, 0, 1, 3)) == Kind::None,
+          "photos and videos together need 60% of the files");
     Check(Classify(Make(0, 0, 0, 12)) == Kind::None, "no media file: no media columns");
     Check(Classify(Make(5, 0, 0, 0, 30)) == Kind::Photo, "subfolders count neither way");
     Check(Classify(Make(0, 0, 0, 0, 30)) == Kind::None, "only folders");

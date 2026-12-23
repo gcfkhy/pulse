@@ -9,8 +9,9 @@
 
 namespace pulse::app::media {
 
-// Model: 3D model files. Mixed: media files but no dominant kind, or too few
-// of them: only the 分级 and 时长 columns, which every kind of media file can have.
+// Model: 3D model files. Mixed: a folder of media files with no dominant kind,
+// or too few of them: only the 分级 and 时长 columns, which every kind of media
+// file can have.
 enum class Kind : uint8_t { None = 0, Photo = 1, Music = 2, Video = 3, Model = 4, Mixed = 5 };
 
 namespace detail {
@@ -65,24 +66,29 @@ struct Tally {
     }
 };
 
-// At least kMinFiles files, and one kind makes up at least 60% of them
-// (folders do not count either way): that kind's own columns. Any other
-// folder that holds a media file is Mixed; one without any is None.
+// 60% of the files; folders do not count either way.
+inline bool MostOf(uint32_t part, uint32_t files) noexcept {
+    return part != 0 && uint64_t{part} * 5u >= uint64_t{files} * 3u;
+}
+
+// At least kMinFiles files, most of them of one kind: that kind's own columns.
+// Any other folder that is mostly photos, music and videos is Mixed. A few
+// pictures among other files (a project with screenshots) are None: 分级 and
+// 时长 would stay empty on nearly every row. The header menu still offers them.
 constexpr uint32_t kMinFiles = 5;
 inline Kind Classify(const Tally& t) noexcept {
-    if (t.photo + t.music + t.video + t.model == 0) return Kind::None;
     if (t.files >= kMinFiles) {
         const uint32_t media = t.photo >= t.music && t.photo >= t.video ? t.photo
                              : t.music >= t.video ? t.music : t.video;
         const uint32_t top = media > t.model ? media : t.model;
-        if (top != 0 && uint64_t{top} * 5u >= uint64_t{t.files} * 3u) {
+        if (MostOf(top, t.files)) {
             if (top == t.photo) return Kind::Photo;
             if (top == t.music) return Kind::Music;
             return top == t.video ? Kind::Video : Kind::Model;
         }
     }
-    // 3D models have no rating or duration: a folder of a few models has no columns.
-    return t.photo + t.music + t.video == 0 ? Kind::None : Kind::Mixed;
+    // 3D models have no rating or duration, so they do not make a folder Mixed.
+    return MostOf(t.photo + t.music + t.video, t.files) ? Kind::Mixed : Kind::None;
 }
 
 // System.Rating is 1-99 (1, 25, 50, 75, 99 are the 1-5 star presets Explorer
